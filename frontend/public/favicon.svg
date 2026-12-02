@@ -1,4 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#ea580c" />
-  <text x="32" y="40" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="900" fill="#ffffff" letter-spacing="-1">SR</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#FC8019" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="#1E3A8A" stroke-width="3" />
+  <path d="M32 10L39 17L32 24L25 17L32 10Z" fill="#FFFFFF" />
+  <path d="M21 21L28 28L21 35L14 28L21 21Z" fill="#DBEAFE" />
+  <path d="M43 21L49.5 27.5C46.8 27.9 45.1 29.8 44.7 32.5L43 35L36 28L43 21Z" fill="#1E3A8A" />
+  <path d="M32 32L39 39L32 46L25 39L32 32Z" fill="#FFFFFF" />
+  <path d="M21 43L28 50L21 57L14 50L21 43Z" fill="#FFFFFF" />
+  <path d="M43 43L50 50L43 57L36 50L43 43Z" fill="#DBEAFE" />
 </svg>
