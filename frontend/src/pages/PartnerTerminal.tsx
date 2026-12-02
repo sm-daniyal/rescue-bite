@@ -1,10 +1,12 @@
 /**
  * PartnerTerminal — the restaurant merchant POS page at route "/partner".
  *
- * Layout: full-width counter terminal, optimised for tablet / desktop monitors.
- * Zero student browsing UI. Zero emojis.
+ * Unified Oddit-inspired pale-mint canvas (#F4FAF8) + cobalt #1E3A8A borders,
+ * hard offset shadows, floating pill controls, BrandLogo, and #FC8019 / #DBEAFE CTAs.
+ *
+ * Zero emojis. Zero external brand mentions. Zero student browsing UI.
  */
-import { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Store,
@@ -18,12 +20,12 @@ import {
   Sparkles,
   ExternalLink,
   CheckCircle2,
-  Zap,
   TrendingUp,
 } from 'lucide-react'
 import { api, type DashboardData, type Reservation } from '../lib/api'
 import { API_BASE } from '../lib/constants'
 import { useSSE } from '../hooks/useSSE'
+import { BrandLogo } from '../components/BrandLogo'
 
 const RESTAURANTS = [
   { id: 1, name: 'Hotel Samrat Ashok',       cuisine: 'South Indian' },
@@ -45,26 +47,46 @@ const REJECT_REASONS: { value: string; label: string }[] = [
 
 function StatusBadge({ status }: { status: string }) {
   const cls =
-    status === 'live' ? 'bg-emerald-500/10 text-emerald-400 ring-emerald-500/30'
-    : status === 'reconnecting' ? 'bg-amber-500/10 text-amber-400 ring-amber-500/30'
-    : 'bg-slate-500/10 text-slate-400 ring-slate-500/30'
+    status === 'live'
+      ? 'border-emerald-700 bg-emerald-50 text-emerald-800'
+      : status === 'reconnecting'
+      ? 'border-amber-700 bg-amber-50 text-amber-800'
+      : 'border-slate-300 bg-slate-100 text-slate-600'
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full ring-1 px-3 py-1 text-[11px] font-bold uppercase tracking-wide ${cls}`}>
-      <span className={`h-2 w-2 rounded-full ${status === 'live' ? 'bg-emerald-400 animate-pulse' : status === 'reconnecting' ? 'bg-amber-400' : 'bg-slate-500'}`} />
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 caption-3 uppercase ${cls}`}>
+      <span
+        className={`h-2 w-2 rounded-full ${
+          status === 'live' ? 'bg-emerald-600 animate-pulse' : 'bg-amber-600'
+        }`}
+      />
       {status}
     </span>
   )
 }
 
-function MetricCard({ label, value, sub, icon: Icon, accent }: { label: string; value: string | number; sub?: string; icon: React.ElementType; accent: string }) {
+function MetricCard({
+  label,
+  value,
+  sub,
+  icon: Icon,
+  badgeCls,
+}: {
+  label: string
+  value: string | number
+  sub?: string
+  icon: React.ElementType
+  badgeCls: string
+}) {
   return (
-    <div className={`rounded-2xl p-5 ${accent}`}>
-      <div className="flex items-center justify-between mb-3">
-        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{label}</div>
-        <Icon className="h-5 w-5 text-slate-500" />
+    <div className="rounded-2xl border border-[#1E3A8A] bg-white p-5 shadow-sm">
+      <div className="mb-3 flex items-center justify-between">
+        <span className="caption-3 uppercase tracking-wider text-slate-500">{label}</span>
+        <span className={`flex h-9 w-9 items-center justify-center rounded-xl border border-[#1E3A8A]/20 ${badgeCls}`}>
+          <Icon className="h-4 w-4" />
+        </span>
       </div>
-      <div className="text-3xl font-black text-white">{value}</div>
-      {sub && <div className="mt-1 text-[12px] text-slate-400">{sub}</div>}
+      <div className="heading-3 text-[#1E3A8A]">{value}</div>
+      {sub && <div className="caption-2 mt-1 text-slate-600">{sub}</div>}
     </div>
   )
 }
@@ -96,17 +118,23 @@ export function PartnerTerminal() {
     }
   }, [])
 
-  useEffect(() => { load(restaurantId) }, [restaurantId, load])
+  useEffect(() => {
+    load(restaurantId)
+  }, [restaurantId, load])
 
   const { status: sseStatus } = useSSE(`${API_BASE}/sse/restaurant/${restaurantId}`, {
     onMessage: event => {
       if (event.type === 'new_reservation' && 'reservation' in event) {
         const r = event.reservation as Reservation
-        setData(prev => prev ? {
-          ...prev,
-          pending_reservations: [r, ...prev.pending_reservations.filter(x => x.id !== r.id)],
-        } : prev)
-        notify(`New reservation #RB-${r.id} arrived`)
+        setData(prev =>
+          prev
+            ? {
+                ...prev,
+                pending_reservations: [r, ...prev.pending_reservations.filter(x => x.id !== r.id)],
+              }
+            : prev,
+        )
+        notify(`New hold #RB ${r.id} arrived`)
       } else if (event.type === 'reservation_update' && 'reservation' in event) {
         const r = event.reservation as Reservation
         setData(prev => {
@@ -128,184 +156,222 @@ export function PartnerTerminal() {
     try {
       setActionId(id)
       const confirmed = await api.confirmReservation(id)
-      setData(prev => prev ? {
-        ...prev,
-        pending_reservations: prev.pending_reservations.filter(r => r.id !== id),
-        confirmed_reservations: [confirmed, ...prev.confirmed_reservations],
-      } : prev)
-      notify(`Hold #RB-${id} confirmed`)
+      setData(prev =>
+        prev
+          ? {
+              ...prev,
+              pending_reservations: prev.pending_reservations.filter(r => r.id !== id),
+              confirmed_reservations: [confirmed, ...prev.confirmed_reservations],
+            }
+          : prev,
+      )
+      notify(`Hold #RB ${id} confirmed`)
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : 'Confirm failed', false)
-    } finally { setActionId(null) }
+    } finally {
+      setActionId(null)
+    }
   }
 
   const handleReject = async (id: number) => {
     try {
       setActionId(id)
       await api.rejectReservation(id, rejectReason)
-      setData(prev => prev ? { ...prev, pending_reservations: prev.pending_reservations.filter(r => r.id !== id) } : prev)
+      setData(prev =>
+        prev ? { ...prev, pending_reservations: prev.pending_reservations.filter(r => r.id !== id) } : prev,
+      )
       setRejectId(null)
-      notify(`Hold #RB-${id} rejected (${rejectReason})`)
+      notify(`Hold #RB ${id} rejected (${rejectReason})`)
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : 'Reject failed', false)
-    } finally { setActionId(null) }
+    } finally {
+      setActionId(null)
+    }
   }
 
   const handleComplete = async (id: number) => {
     try {
       setActionId(id)
       await api.completeReservation(id)
-      setData(prev => prev ? { ...prev, confirmed_reservations: prev.confirmed_reservations.filter(r => r.id !== id) } : prev)
-      notify(`Hold #RB-${id} marked complete — meal rescued`)
+      setData(prev =>
+        prev ? { ...prev, confirmed_reservations: prev.confirmed_reservations.filter(r => r.id !== id) } : prev,
+      )
+      notify(`Hold #RB ${id} marked complete`)
     } catch (e: unknown) {
       notify(e instanceof Error ? e.message : 'Complete failed', false)
-    } finally { setActionId(null) }
+    } finally {
+      setActionId(null)
+    }
   }
 
   const restaurant = RESTAURANTS.find(r => r.id === restaurantId)
 
   return (
-    <div className="min-h-screen bg-[#0f1117] text-white font-sans">
-      {/* Top chrome bar */}
-      <header className="border-b border-white/[0.06] bg-[#161922] px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#fc8019] shadow-lg shadow-orange-900/30">
-            <Zap className="h-5 w-5 text-white fill-white" />
-          </div>
-          <div>
-            <div className="text-[14px] font-extrabold text-white tracking-tight">
-              Swiggy <span className="text-[#fc8019]">Rescue</span>
-            </div>
-            <div className="text-[11px] text-slate-500">Partner Merchant Terminal</div>
-          </div>
-        </div>
+    <div className="min-h-screen bg-[#F4FAF8] text-slate-900 font-sans">
+      {/* Oddit-style Sticky Header */}
+      <header className="sticky top-0 z-30 border-b border-[#1E3A8A]/20 bg-[#F4FAF8]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6 py-4">
+          <BrandLogo subtitle="Partner Terminal" />
 
-        <div className="flex flex-wrap items-center gap-3">
-          <StatusBadge status={sseStatus} />
-          <select
-            value={restaurantId}
-            onChange={e => setRestaurantId(Number(e.target.value))}
-            className="rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-[13px] font-medium text-slate-200 focus:border-[#fc8019] focus:outline-none focus:ring-1 focus:ring-[#fc8019]/30 min-h-[40px]"
-          >
-            {RESTAURANTS.map(r => (
-              <option key={r.id} value={r.id}>{r.name} — {r.cuisine}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => load(restaurantId)}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 text-slate-400 hover:bg-white/5 transition-colors"
-            title="Refresh dashboard"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-          <Link
-            to="/"
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 px-3.5 py-2 text-[12px] font-semibold text-slate-300 hover:bg-white/5 hover:text-white transition-colors min-h-[40px]"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            Student App
-          </Link>
+          {/* Floating White Pill Control Bar */}
+          <div className="flex flex-wrap items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-3 py-1.5 shadow-xs">
+            <StatusBadge status={sseStatus} />
+
+            <select
+              value={restaurantId}
+              onChange={e => setRestaurantId(Number(e.target.value))}
+              aria-label="Select partner restaurant"
+              className="min-h-[36px] rounded-full border border-[#1E3A8A]/25 bg-[#F4FAF8] px-3 py-1 body-5 text-[#1E3A8A] focus:border-[#1E3A8A] focus:outline-none"
+            >
+              {RESTAURANTS.map(r => (
+                <option key={r.id} value={r.id}>
+                  {r.name} · {r.cuisine}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => load(restaurantId)}
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-[#1E3A8A] bg-white text-[#1E3A8A] transition-colors hover:bg-[#DBEAFE]"
+              title="Refresh dashboard"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <Link
+              to="/"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-xs transition-transform duration-300 hover:-translate-y-0.5"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Student App
+            </Link>
+            <Link
+              to="/demo"
+              className="inline-flex min-h-[42px] items-center rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2 button-sm text-white shadow-xs transition-transform duration-300 hover:-translate-y-0.5"
+            >
+              Demo Console
+            </Link>
+          </div>
         </div>
       </header>
 
       {/* Flash message */}
       {flash && (
-        <div className={`mx-4 sm:mx-6 mt-4 rounded-xl px-4 py-3 text-[13px] font-semibold flex items-center justify-between ${
-          flash.ok ? 'bg-emerald-500/10 text-emerald-400 ring-1 ring-emerald-500/20' : 'bg-rose-500/10 text-rose-400 ring-1 ring-rose-500/20'
-        }`}>
-          {flash.text}
-          <button type="button" onClick={() => setFlash(null)} className="hover:underline text-[12px]">Dismiss</button>
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 pt-4">
+          <div
+            className={`flex items-center justify-between rounded-2xl border px-4 py-3 body-5 shadow-sm ${
+              flash.ok
+                ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                : 'border-rose-700 bg-rose-50 text-rose-900'
+            }`}
+          >
+            <span>{flash.text}</span>
+            <button type="button" onClick={() => setFlash(null)} className="button-sm hover:underline">
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
       {fetchError && (
-        <div className="mx-4 sm:mx-6 mt-4 rounded-xl bg-rose-500/10 ring-1 ring-rose-500/20 px-4 py-3 text-[13px] text-rose-300 flex items-center justify-between gap-3">
-          <span>Connection error: {fetchError}</span>
-          <button
-            type="button"
-            onClick={() => load(restaurantId)}
-            className="rounded-lg bg-rose-600 px-3.5 py-1.5 text-[12px] font-bold text-white hover:bg-rose-700 shrink-0 transition-colors"
-          >
-            Retry
-          </button>
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 pt-4">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-700 bg-rose-50 px-4 py-3 body-5 text-rose-900 shadow-[3px_3px_0px_#BE123C]">
+            <span>Connection error: {fetchError}</span>
+            <button
+              type="button"
+              onClick={() => load(restaurantId)}
+              className="shrink-0 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-1.5 button-sm text-white shadow-xs"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       )}
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6">
-        {/* Restaurant title */}
-        <div className="mb-8">
-          <div className="flex items-center gap-3 mb-1">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 ring-1 ring-white/10">
-              <Store className="h-5 w-5 text-[#fc8019]" />
+      <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8">
+        {/* Restaurant Header */}
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#1E3A8A] bg-white text-[#FC8019] shadow-sm">
+              <Store className="h-6 w-6" />
             </div>
             <div>
-              <h1 className="text-xl font-extrabold text-white tracking-tight">{restaurant?.name ?? 'Partner Outlet'}</h1>
-              <span className="text-[12px] text-slate-500">{restaurant?.cuisine} — Real-time counter reservation queue</span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="heading-4 text-[#1E3A8A]">{restaurant?.name ?? 'Partner Outlet'}</h1>
+                <span className="rounded-full border border-[#1E3A8A] bg-[#DBEAFE] px-3 py-0.5 caption-3 text-[#1E3A8A]">
+                  {restaurant?.cuisine}
+                </span>
+              </div>
+              <p className="body-6 mt-1 text-slate-600">
+                Confirm incoming student holds within 10 minutes. Counter pay via Cash or UPI.
+              </p>
             </div>
           </div>
         </div>
 
         {/* Metrics */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+        <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
           <MetricCard
             label="Active Deals"
             value={data?.active_deals.length ?? 0}
-            sub="live in student feed"
+            sub="Live in student feed"
             icon={Sparkles}
-            accent="bg-white/[0.03] ring-1 ring-white/[0.06] rounded-2xl"
+            badgeCls="bg-[#DBEAFE] text-[#1E3A8A]"
           />
           <MetricCard
             label="Pending Holds"
             value={data?.pending_reservations.length ?? 0}
-            sub="awaiting your confirmation"
+            sub="Awaiting counter confirmation"
             icon={ShoppingBag}
-            accent="bg-[#fc8019]/5 ring-1 ring-[#fc8019]/20 rounded-2xl"
+            badgeCls="bg-orange-50 text-[#FC8019]"
           />
           <MetricCard
-            label="Reliability"
+            label="Reliability Score"
             value={`${Math.round((data?.restaurant.reliability_score ?? 0.95) * 100)}%`}
-            sub="deal completion rate"
+            sub="Deal completion rate"
             icon={TrendingUp}
-            accent="bg-emerald-500/5 ring-1 ring-emerald-500/20 rounded-2xl"
+            badgeCls="bg-emerald-50 text-emerald-700"
           />
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* ── Pending queue (action required) ─────────────────────────── */}
-          <section className="rounded-2xl bg-white/[0.03] ring-1 ring-white/[0.06] p-5">
-            <div className="flex items-center justify-between mb-5">
-              <h2 className="flex items-center gap-2.5 text-[15px] font-bold text-white">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#fc8019]/10">
-                  <ShoppingBag className="h-4 w-4 text-[#fc8019]" />
-                </div>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          {/* ── Pending Queue (Action Required) ─────────────────────────── */}
+          <section className="rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-sm">
+            <div className="mb-5 flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2.5 title-2 text-[#1E3A8A]">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#1E3A8A] bg-[#FC8019] text-white">
+                  <ShoppingBag className="h-4 w-4" />
+                </span>
                 Incoming Student Holds
-                <span className="rounded-full bg-[#fc8019] px-2.5 py-0.5 text-[10px] font-bold text-white">
+                <span className="rounded-full border border-[#1E3A8A] bg-[#DBEAFE] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">
                   {data?.pending_reservations.length ?? 0}
                 </span>
               </h2>
-              <span className="text-[12px] text-slate-500 font-medium">10-min confirm SLA</span>
+              <span className="caption-4 text-slate-500">10 min SLA</span>
             </div>
 
             {!data || data.pending_reservations.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/10 p-10 text-center text-[13px] text-slate-500">
-                No pending holds. New student reservations appear here instantly via SSE.
+              <div className="rounded-xl border border-dashed border-[#1E3A8A]/30 bg-[#F4FAF8] p-10 text-center body-6 text-slate-600">
+                No pending holds. New student reservations appear here live via SSE.
               </div>
             ) : (
               <div className="space-y-3">
                 {data.pending_reservations.map(res => (
-                  <div key={res.id} className="rounded-xl bg-white/[0.03] ring-1 ring-white/[0.06] p-4">
-                    <div className="flex items-start justify-between gap-3">
+                  <div key={res.id} className="rounded-xl border border-[#1E3A8A]/25 bg-[#F4FAF8] p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <div className="flex items-center gap-2.5 mb-1.5">
-                          <span className="text-[14px] font-bold text-white">Hold #RB-{res.id}</span>
-                          <span className="rounded-lg bg-[#fc8019]/15 ring-1 ring-[#fc8019]/30 px-2 py-0.5 text-[11px] font-bold text-[#fc8019]">
-                            Qty: {res.quantity}
+                        <div className="mb-1.5 flex items-center gap-2.5">
+                          <span className="title-3 text-slate-900">Hold #RB {res.id}</span>
+                          <span className="rounded-full border border-[#1E3A8A] bg-[#DBEAFE] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">
+                            Qty {res.quantity}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-[12px] text-slate-400">
-                          <Clock className="h-3.5 w-3.5" />
-                          Pickup deadline: {new Date(res.pickup_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        <div className="flex items-center gap-1.5 caption-1 text-slate-600">
+                          <Clock className="h-3.5 w-3.5 text-[#FC8019]" />
+                          Pickup by {new Date(res.pickup_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </div>
                       </div>
 
@@ -315,7 +381,7 @@ export function PartnerTerminal() {
                             type="button"
                             disabled={actionId === res.id}
                             onClick={() => handleConfirm(res.id)}
-                            className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50 active:scale-95 transition-all min-h-[40px]"
+                            className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2 button-sm text-white shadow-xs transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-50"
                           >
                             <Check className="h-4 w-4" />
                             Confirm
@@ -324,7 +390,7 @@ export function PartnerTerminal() {
                             type="button"
                             disabled={actionId === res.id}
                             onClick={() => setRejectId(res.id)}
-                            className="flex items-center gap-1.5 rounded-xl ring-1 ring-white/10 px-4 py-2 text-[13px] font-semibold text-rose-400 hover:bg-white/5 disabled:opacity-50 min-h-[40px] transition-colors"
+                            className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-rose-700 bg-white px-4 py-2 button-sm text-rose-700 transition-colors duration-300 hover:bg-rose-50 disabled:opacity-50"
                           >
                             <X className="h-4 w-4" />
                             Reject
@@ -333,35 +399,37 @@ export function PartnerTerminal() {
                       )}
                     </div>
 
-                    {/* Reject reason inline */}
+                    {/* Inline rejection reason */}
                     {rejectId === res.id && (
-                      <div className="mt-3 rounded-xl bg-rose-500/5 ring-1 ring-rose-500/20 p-3.5">
-                        <div className="flex items-center gap-1.5 text-[13px] font-bold text-rose-400 mb-2.5">
+                      <div className="mt-3 rounded-xl border border-rose-700/40 bg-white p-3.5">
+                        <div className="mb-2.5 flex items-center gap-1.5 body-4 text-rose-700">
                           <AlertCircle className="h-4 w-4" />
                           Select rejection reason
                         </div>
-                        <div className="flex items-center gap-2.5 flex-wrap">
+                        <div className="flex flex-wrap items-center gap-2.5">
                           <select
                             value={rejectReason}
                             onChange={e => setRejectReason(e.target.value)}
-                            className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[13px] text-slate-200 focus:outline-none focus:ring-1 focus:ring-rose-500/30"
+                            className="rounded-xl border border-[#1E3A8A]/30 bg-[#F4FAF8] px-3 py-2 body-6 text-slate-900 focus:outline-none"
                           >
                             {REJECT_REASONS.map(r => (
-                              <option key={r.value} value={r.value}>{r.label}</option>
+                              <option key={r.value} value={r.value}>
+                                {r.label}
+                              </option>
                             ))}
                           </select>
                           <button
                             type="button"
                             disabled={actionId === res.id}
                             onClick={() => handleReject(res.id)}
-                            className="rounded-xl bg-rose-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-rose-700 disabled:opacity-50 transition-colors"
+                            className="rounded-xl border border-rose-900 bg-rose-600 px-4 py-2 button-sm text-white hover:bg-rose-700 disabled:opacity-50"
                           >
                             Confirm Rejection
                           </button>
                           <button
                             type="button"
                             onClick={() => setRejectId(null)}
-                            className="rounded-xl px-3 py-2 text-[13px] font-medium text-slate-400 hover:bg-white/5 transition-colors"
+                            className="rounded-xl px-3 py-2 button-sm text-slate-600 hover:bg-slate-100"
                           >
                             Cancel
                           </button>
@@ -374,38 +442,40 @@ export function PartnerTerminal() {
             )}
           </section>
 
-          {/* ── Right column ─────────────────────────────────────────────── */}
+          {/* ── Right Column ─────────────────────────────────────────────── */}
           <div className="space-y-6">
             {/* Confirmed — awaiting pickup */}
-            <section className="rounded-2xl bg-white/[0.03] ring-1 ring-white/[0.06] p-5">
-              <h2 className="flex items-center gap-2.5 text-[15px] font-bold text-white mb-5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                </div>
-                Confirmed — Awaiting Pickup
-                <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
+            <section className="rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-sm">
+              <h2 className="mb-5 flex items-center gap-2.5 title-2 text-[#1E3A8A]">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-700 bg-emerald-50 text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4" />
+                </span>
+                Confirmed Holds · Awaiting Pickup
+                <span className="rounded-full border border-emerald-700 bg-emerald-50 px-2.5 py-0.5 caption-3 text-emerald-800">
                   {data?.confirmed_reservations.length ?? 0}
                 </span>
               </h2>
 
               {!data || data.confirmed_reservations.length === 0 ? (
-                <p className="text-[13px] text-slate-500">No holds confirmed yet.</p>
+                <p className="body-6 text-slate-600">No holds confirmed yet.</p>
               ) : (
                 <div className="space-y-3">
                   {data.confirmed_reservations.map(r => (
-                    <div key={r.id} className="flex items-center justify-between rounded-xl bg-white/[0.03] ring-1 ring-white/[0.06] px-4 py-3.5">
+                    <div key={r.id} className="flex items-center justify-between gap-3 rounded-xl border border-[#1E3A8A]/25 bg-[#F4FAF8] px-4 py-3.5">
                       <div>
                         <div className="flex items-center gap-2.5">
-                          <span className="text-[13px] font-bold text-white">Hold #RB-{r.id}</span>
-                          <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold text-white">Confirmed</span>
+                          <span className="title-4 text-slate-900">Hold #RB {r.id}</span>
+                          <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 caption-3 text-white">
+                            Confirmed
+                          </span>
                         </div>
-                        <span className="text-[12px] text-slate-400">Counter pay — Cash / UPI</span>
+                        <span className="caption-2 text-slate-600">Counter pay · Cash or UPI</span>
                       </div>
                       <button
                         type="button"
                         disabled={actionId === r.id}
                         onClick={() => handleComplete(r.id)}
-                        className="rounded-xl bg-white px-4 py-2 text-[13px] font-bold text-slate-900 hover:bg-[#fc8019] hover:text-white disabled:opacity-50 transition-colors min-h-[40px]"
+                        className="min-h-[44px] rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-xs transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-50"
                       >
                         Mark Picked Up
                       </button>
@@ -416,44 +486,47 @@ export function PartnerTerminal() {
             </section>
 
             {/* Active deals */}
-            <section className="rounded-2xl bg-white/[0.03] ring-1 ring-white/[0.06] p-5">
-              <h2 className="flex items-center gap-2.5 text-[15px] font-bold text-white mb-5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#fc8019]/10">
-                  <Sparkles className="h-4 w-4 text-[#fc8019]" />
-                </div>
+            <section className="rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-sm">
+              <h2 className="mb-5 flex items-center gap-2.5 title-2 text-[#1E3A8A]">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#1E3A8A] bg-[#DBEAFE] text-[#1E3A8A]">
+                  <Sparkles className="h-4 w-4" />
+                </span>
                 Live Deals in Student Feed
-                <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-bold text-slate-300">
+                <span className="rounded-full bg-[#F4FAF8] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">
                   {data?.active_deals.length ?? 0}
                 </span>
               </h2>
 
               {!data || data.active_deals.length === 0 ? (
-                <p className="text-[13px] text-slate-500">No active deals. Deals are created by the surplus engine automatically.</p>
+                <p className="body-6 text-slate-600">
+                  No active deals. Deals publish automatically from the surplus engine.
+                </p>
               ) : (
                 <div className="space-y-3">
                   {data.active_deals.map(deal => {
                     const basePrice = deal.item?.base_price
-                    const discounted = basePrice !== undefined ? Math.round(basePrice * (1 - deal.discount_pct / 100)) : null
+                    const discounted =
+                      basePrice !== undefined ? Math.round(basePrice * (1 - deal.discount_pct / 100)) : null
                     return (
-                      <div key={deal.id} className="flex items-center justify-between rounded-xl bg-white/[0.03] ring-1 ring-white/[0.06] px-4 py-3.5">
+                      <div key={deal.id} className="flex items-center justify-between gap-3 rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] px-4 py-3.5">
                         <div>
-                          <span className="text-[13px] font-bold text-white">{deal.item?.name ?? 'Surplus Package'}</span>
-                          <div className="flex items-center gap-2 text-[12px] text-slate-400 mt-0.5">
+                          <span className="title-4 text-slate-900">{deal.item?.name ?? 'Surplus Package'}</span>
+                          <div className="mt-1 flex items-center gap-2 caption-2 text-slate-600">
                             {discounted !== null && (
                               <>
-                                <span className="font-semibold text-slate-200">₹{discounted}</span>
-                                <span>|</span>
+                                <span className="font-semibold text-[#1E3A8A]">₹{discounted}</span>
+                                <span>·</span>
                               </>
                             )}
                             <span>{deal.discount_pct}% off</span>
-                            <span>|</span>
-                            <span className="flex items-center gap-1 text-[#fc8019]">
+                            <span>·</span>
+                            <span className="flex items-center gap-1 text-[#FC8019]">
                               <Sparkles className="h-3 w-3" />
                               AI pricing
                             </span>
                           </div>
                         </div>
-                        <span className="rounded-full bg-emerald-500/10 ring-1 ring-emerald-500/20 px-3 py-1 text-[11px] font-bold text-emerald-400 uppercase">
+                        <span className="rounded-full border border-emerald-700 bg-emerald-50 px-3 py-1 caption-3 uppercase text-emerald-800">
                           Active
                         </span>
                       </div>
@@ -464,18 +537,18 @@ export function PartnerTerminal() {
             </section>
 
             {/* Reliability */}
-            <section className="rounded-2xl bg-white/[0.03] ring-1 ring-white/[0.06] p-5">
-              <h2 className="flex items-center gap-2.5 text-[15px] font-bold text-white mb-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/10">
-                  <Shield className="h-4 w-4 text-emerald-400" />
-                </div>
+            <section className="rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-sm">
+              <h2 className="mb-3 flex items-center gap-2.5 title-2 text-[#1E3A8A]">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-700 bg-emerald-50 text-emerald-700">
+                  <Shield className="h-4 w-4" />
+                </span>
                 Partner Reliability Score
               </h2>
-              <div className="text-4xl font-black text-emerald-400 mt-2">
+              <div className="heading-2 text-[#1E3A8A]">
                 {Math.round((data?.restaurant.reliability_score ?? 0.95) * 100)}%
               </div>
-              <p className="mt-2 text-[12px] text-slate-500 leading-relaxed">
-                Restaurants below 80% are deprioritised in the student feed ranking. Reject with valid reason codes to maintain your score.
+              <p className="body-6 mt-2 text-slate-600">
+                Kitchens below 80% are deprioritised in student feed ranking. Reject with valid reason codes to maintain your score.
               </p>
             </section>
           </div>
