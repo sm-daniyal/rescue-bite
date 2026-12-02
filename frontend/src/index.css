@@ -1,19 +1,53 @@
 @import "tailwindcss";
 
-/* ── Design tokens ──────────────────────────────────────────── */
+@theme {
+  --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* ── Unified Oddit-Inspired Mint Canvas + Cobalt Ink Tokens ── */
 :root {
+  --color-canvas: #f4faf8;
+  --color-surface: #ffffff;
+  --color-ink: #1e3a8a;
+  --color-ink-dark: #0f172a;
+  --color-blue-soft: #dbeafe;
   --color-brand: #fc8019;
   --color-brand-dark: #e67312;
-  --color-brand-light: #fff4e6;
   --color-accent-red: #e23744;
-  --color-surface: #f7f7f8;
-  --color-card: #ffffff;
-  --radius-card: 1rem;
-  --radius-pill: 9999px;
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-card-hover: 0 8px 25px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
-  --shadow-elevated: 0 4px 14px rgba(0, 0, 0, 0.1);
+  --ease-weighted: cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* ── Named text styles (B1) ─────────────────────────────────── */
+.heading-1 { @apply text-4xl sm:text-5xl md:text-6xl font-semibold tracking-tight; text-wrap: balance; }
+.heading-2 { @apply text-3xl sm:text-4xl md:text-5xl font-semibold tracking-tight; text-wrap: balance; }
+.heading-3 { @apply text-2xl sm:text-3xl md:text-4xl font-semibold tracking-tight; text-wrap: balance; }
+.heading-4 { @apply text-xl sm:text-2xl md:text-3xl font-semibold tracking-tight; text-wrap: balance; }
+.heading-5 { @apply text-lg sm:text-xl md:text-2xl font-semibold tracking-tight; text-wrap: balance; }
+.heading-6 { @apply text-lg md:text-xl font-semibold; text-wrap: balance; }
+
+.title-1 { @apply text-xl font-medium; text-wrap: balance; }
+.title-2 { @apply text-lg font-medium; text-wrap: balance; }
+.title-3 { @apply text-base font-medium; text-wrap: balance; }
+.title-4 { @apply text-sm font-medium; }
+.title-5 { @apply text-xs font-medium; }
+
+.body-1 { @apply text-base font-semibold; text-wrap: pretty; }
+.body-2 { @apply text-base font-medium; text-wrap: pretty; }
+.body-3 { @apply text-base font-normal; text-wrap: pretty; }
+.body-4 { @apply text-sm font-semibold; text-wrap: pretty; }
+.body-5 { @apply text-sm font-medium; text-wrap: pretty; }
+.body-6 { @apply text-sm font-normal; text-wrap: pretty; }
+
+.button-lg { @apply text-lg font-semibold; }
+.button-md { @apply text-base font-semibold; }
+.button-sm { @apply text-sm font-semibold; }
+.button-xsm { @apply text-xs font-semibold; }
+
+.caption-1 { @apply text-sm font-medium; }
+.caption-2 { @apply text-sm font-normal; }
+.caption-3 { @apply text-xs font-semibold; }
+.caption-4 { @apply text-xs font-medium; }
+.caption-5 { @apply text-xs font-normal; }
 
 /* ── Toast animations (Radix) ───────────────────────────────── */
 @keyframes slideIn {
