@@ -1,12 +1,12 @@
 {
-  "name": "Swiggy Campus Rescue",
+  "name": "RescueBite",
   "short_name": "RescueBite",
-  "description": "Surplus flash deals timed to your campus break windows.",
+  "description": "Surplus flash meal deals timed to your campus break windows.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#ea580c",
+  "background_color": "#F4FAF8",
+  "theme_color": "#1E3A8A",
   "orientation": "portrait",
   "icons": [
     {
