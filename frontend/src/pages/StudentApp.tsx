@@ -35,6 +35,7 @@ import { api, type Reservation } from '../lib/api'
 import { API_BASE } from '../lib/constants'
 import { DealCard } from '../components/DealCard'
 import { BreakBellToast } from '../components/BreakBellToast'
+import { TaglineReveal } from '../components/TaglineReveal'
 import { BrandLogo } from '../components/BrandLogo'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -489,7 +490,7 @@ function ReservationBanner({
       : 'bg-amber-600 text-white'
 
   return (
-    <div className={`mb-6 rounded-2xl border p-4 shadow-[3px_3px_0px_#1E3A8A] ${statusColor}`}>
+    <div className={`animate-pop-in mb-6 rounded-2xl border p-4 shadow-[3px_3px_0px_#1E3A8A] ${statusColor}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
           {res.status === 'confirmed' ? (
@@ -802,7 +803,7 @@ function ScheduleTab() {
     { label: 'Evening Break', time: '16:30 to 16:45', desc: 'Vada Sambar, Bhajji, Tea and Juices', partners: 'Meenakshi Bhavan Darshini, Sri Guru Darshini', badge: 'Scheduled', cls: 'border-emerald-700 bg-emerald-50 text-emerald-800' },
   ]
   return (
-    <div className="space-y-5">
+    <div className="animate-tab-enter space-y-5">
       <div>
         <h2 className="heading-4 text-[#1E3A8A]">JNNCE Break Schedule</h2>
         <p className="body-2 mt-1 text-slate-600">
@@ -830,7 +831,7 @@ function ScheduleTab() {
 function HoldsTab({ reservation }: { reservation: Reservation | null }) {
   if (!reservation) {
     return (
-      <div className="rounded-2xl border border-[#1E3A8A] bg-white px-6 py-16 text-center shadow-[3px_3px_0px_#1E3A8A]">
+      <div className="animate-tab-enter rounded-2xl border border-[#1E3A8A] bg-white px-6 py-16 text-center shadow-[3px_3px_0px_#1E3A8A]">
         <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-[#1E3A8A]/20 bg-[#F4FAF8]">
           <Receipt className="h-8 w-8 text-[#1E3A8A]" />
         </div>
@@ -850,7 +851,7 @@ function HoldsTab({ reservation }: { reservation: Reservation | null }) {
       : 0
 
   return (
-    <div className="rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[3px_3px_0px_#1E3A8A]">
+    <div className="animate-tab-enter animate-pop-in rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[3px_3px_0px_#1E3A8A]">
       <div className="mb-5 flex items-center gap-3">
         <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-700 bg-emerald-50">
           <CheckCircle2 className="h-6 w-6 text-emerald-700" />
@@ -900,7 +901,7 @@ function ImpactTab({ dealCount }: { dealCount: number }) {
   const co2 = Math.round(meals * 2.5)
   const savings = meals * 55
   return (
-    <div className="space-y-6">
+    <div className="animate-tab-enter space-y-6">
       <div>
         <h2 className="heading-4 text-[#1E3A8A]">JNNCE Sustainability Ledger</h2>
         <p className="body-2 mt-1 text-slate-600">
@@ -1071,6 +1072,7 @@ export function StudentApp() {
                 onCategory={setCategory}
               />
 
+              <TaglineReveal text="Hot surplus meals from Shivamogga kitchens, priced fairly by AI and ready for pickup between classes." />
             </>
           )}
 
