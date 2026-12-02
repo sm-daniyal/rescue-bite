@@ -26,6 +26,7 @@ import {
   TrendingDown,
   X,
   ArrowDown,
+  ArrowUpDown,
   Star,
 } from 'lucide-react'
 import { useDeals } from '../hooks/useDeals'
@@ -562,6 +563,8 @@ function DealsTab({
   category: string
   onCategory: (c: string) => void
 }) {
+  const [sortBy, setSortBy] = useState<'ending' | 'discount'>('ending')
+
   const filtered = useMemo(() => {
     const base = deals.filter(d => {
       if (vegOnly && !d.item?.is_vegetarian) return false
@@ -576,8 +579,13 @@ function DealsTab({
       }
       return true
     })
-    return base
-  }, [deals, vegOnly, category, search])
+    return [...base].sort((a, b) => {
+      if (sortBy === 'discount') {
+        return b.discount_pct - a.discount_pct
+      }
+      return new Date(a.deal_window_end).getTime() - new Date(b.deal_window_end).getTime()
+    })
+  }, [deals, vegOnly, category, search, sortBy])
 
   const cols = useMemo(() => {
     const breakfastKeywords = ['dosa', 'idli', 'tiffin', 'breakfast', 'vada', 'bath']
@@ -677,6 +685,15 @@ function DealsTab({
 
           <button
             type="button"
+            onClick={() => setSortBy(s => (s === 'ending' ? 'discount' : 'ending'))}
+            className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-4 py-2 button-sm text-[#1E3A8A] transition-colors duration-300 hover:bg-slate-50"
+          >
+            <ArrowUpDown className="h-4 w-4 text-[#FC8019]" />
+            <span>{sortBy === 'ending' ? 'Ending Soon' : 'Top Discount'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={refreshDeals}
             className="hidden md:inline-flex min-h-[44px] items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-4 py-2 button-sm text-[#1E3A8A] hover:bg-slate-50"
           >
@@ -722,8 +739,8 @@ function DealsTab({
                 <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Morning Tiffin</span>
                 <span className="rounded-full bg-[#F4FAF8] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">{cols.col0.length}</span>
               </div>
-              {cols.col0.map(d => (
-                <DealCard key={d.id} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
+              {cols.col0.map((d, idx) => (
+                <DealCard key={d.id} index={idx} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
               ))}
               {cols.col0.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-[#1E3A8A]/30 bg-white/60 p-6 text-center body-6 text-slate-500">
@@ -738,8 +755,8 @@ function DealsTab({
                 <span className="title-4 uppercase tracking-wide">Lunch Break</span>
                 <span className="rounded-full bg-white px-2.5 py-0.5 caption-3 text-[#1E3A8A]">Active</span>
               </div>
-              {cols.col1.map(d => (
-                <DealCard key={d.id} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
+              {cols.col1.map((d, idx) => (
+                <DealCard key={d.id} index={idx} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
               ))}
               {cols.col1.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-[#1E3A8A]/30 bg-white/60 p-6 text-center body-6 text-slate-500">
@@ -754,8 +771,8 @@ function DealsTab({
                 <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Evening Snacks</span>
                 <span className="rounded-full bg-[#F4FAF8] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">{cols.col2.length}</span>
               </div>
-              {cols.col2.map(d => (
-                <DealCard key={d.id} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
+              {cols.col2.map((d, idx) => (
+                <DealCard key={d.id} index={idx} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
               ))}
               {cols.col2.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-[#1E3A8A]/30 bg-white/60 p-6 text-center body-6 text-slate-500">
@@ -767,8 +784,8 @@ function DealsTab({
 
           {/* Mobile single column */}
           <div className="md:hidden space-y-4">
-            {filtered.map(d => (
-              <DealCard key={d.id} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
+            {filtered.map((d, idx) => (
+              <DealCard key={d.id} index={idx} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
             ))}
           </div>
         </>
