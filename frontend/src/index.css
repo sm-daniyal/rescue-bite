@@ -49,6 +49,67 @@
 .caption-4 { @apply text-xs font-medium; }
 .caption-5 { @apply text-xs font-normal; }
 
+/* ── Weighted Food-App Motion (transform & opacity only) ────── */
+@keyframes cardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tabEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes revealDown {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-card-enter {
+  animation: cardEnter 500ms var(--ease-weighted) both;
+}
+
+.animate-tab-enter {
+  animation: tabEnter 400ms var(--ease-weighted) both;
+}
+
+.animate-pop-in {
+  animation: popIn 350ms var(--ease-weighted) both;
+}
+
+.animate-reveal-down {
+  animation: revealDown 300ms var(--ease-weighted) both;
+}
+
 /* ── Toast animations (Radix) ───────────────────────────────── */
 @keyframes slideIn {
   from {
@@ -69,31 +130,43 @@
 }
 
 .animate-slideIn {
-  animation: slideIn 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: slideIn 300ms var(--ease-weighted);
 }
 
 .animate-hide {
-  animation: hide 100ms ease-in;
+  animation: hide 200ms var(--ease-weighted);
 }
 
-/* ── Shimmer skeleton animation ─────────────────────────────── */
-@keyframes shimmer {
-  0% {
-    background-position: -400px 0;
+/* ── Flat mint shimmer skeleton ─────────────────────────────── */
+@keyframes pulseSoft {
+  0%, 100% {
+    opacity: 0.45;
   }
-  100% {
-    background-position: 400px 0;
+  50% {
+    opacity: 0.85;
   }
 }
 
 .skeleton {
-  background: linear-gradient(90deg, #f0f0f0 25%, #e8e8e8 50%, #f0f0f0 75%);
-  background-size: 800px 100%;
-  animation: shimmer 1.5s ease-in-out infinite;
+  background-color: #e2ede9;
+  animation: pulseSoft 1.5s var(--ease-weighted) infinite;
   border-radius: 0.5rem;
 }
 
-/* ── Hide scrollbar utility ─────────────────────────────────── */
+/* ── Reduced Motion Accessibility ───────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .animate-card-enter,
+  .animate-tab-enter,
+  .animate-pop-in,
+  .animate-reveal-down,
+  .animate-slideIn {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── Scroll & scrollbar helpers ─────────────────────────────── */
 .scrollbar-none {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -103,13 +176,11 @@
   display: none;
 }
 
-/* ── Smooth scroll on main containers ───────────────────────── */
 .scroll-smooth-touch {
   -webkit-overflow-scrolling: touch;
   scroll-behavior: smooth;
 }
 
-/* ── Snap scroll for horizontal filters ─────────────────────── */
 .snap-x-mandatory {
   scroll-snap-type: x mandatory;
 }
