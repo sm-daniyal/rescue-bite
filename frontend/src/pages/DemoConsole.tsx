@@ -257,7 +257,7 @@ export function DemoConsole() {
           <BrandLogo subtitle="Evaluation Console" />
 
           {/* Floating White Pill Status & Sync Bar */}
-          <div className="flex items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-3 py-1.5 shadow-xs">
+          <div className="flex items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-3 py-1.5 shadow-[2px_2px_0px_#1E3A8A]">
             <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 caption-3 uppercase ${sseBadgeCls}`}>
               <span
                 className={`h-2 w-2 rounded-full ${
@@ -283,14 +283,14 @@ export function DemoConsole() {
           <div className="flex items-center gap-2.5">
             <Link
               to="/"
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2 button-sm text-white shadow-xs transition-transform duration-300 hover:-translate-y-0.5"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2 button-sm text-white shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Student App
             </Link>
             <Link
               to="/partner"
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-xs transition-transform duration-300 hover:-translate-y-0.5"
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Partner POS
@@ -322,7 +322,7 @@ export function DemoConsole() {
             <button
               type="button"
               onClick={() => void refreshSnapshot()}
-              className="shrink-0 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-1.5 button-sm text-white shadow-xs"
+              className="shrink-0 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-1.5 button-sm text-white shadow-[2px_2px_0px_#1E3A8A]"
             >
               Retry
             </button>
@@ -373,7 +373,7 @@ export function DemoConsole() {
             return (
               <div
                 key={s.key}
-                className="flex flex-col justify-between rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-sm transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1"
+                className="flex flex-col justify-between rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-1"
               >
                 <div>
                   <div className="mb-4 flex items-center justify-between gap-2">
@@ -413,7 +413,7 @@ export function DemoConsole() {
                   type="button"
                   disabled={triggeringKey !== null}
                   onClick={() => void handleTrigger(s.key)}
-                  className={`mt-6 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 button-sm shadow-xs transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 active:translate-y-px disabled:opacity-50 ${btnCls}`}
+                  className={`mt-6 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 button-sm shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 active:translate-y-px disabled:opacity-50 ${btnCls}`}
                 >
                   {isTriggering ? (
                     <RefreshCw className="h-4 w-4 animate-spin" />
@@ -430,7 +430,7 @@ export function DemoConsole() {
         {/* Execution Output + Real-Time Telemetry */}
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Last execution & backend snapshot */}
-          <div className="space-y-4 rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-sm">
+          <div className="space-y-4 rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[3px_3px_0px_#1E3A8A]">
             <div className="flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-2.5 title-2 text-[#1E3A8A]">
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#1E3A8A] bg-[#DBEAFE] text-[#1E3A8A]">
@@ -459,7 +459,7 @@ export function DemoConsole() {
             </div>
 
             {lastResult ? (
-              <div className="space-y-2 rounded-xl border border-emerald-700 bg-emerald-50 p-4">
+              <div className="animate-pop-in space-y-2 rounded-xl border border-emerald-700 bg-emerald-50 p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 title-4 text-emerald-900">
                     <CheckCircle2 className="h-4 w-4" />
@@ -484,7 +484,7 @@ export function DemoConsole() {
           </div>
 
           {/* Live SSE Telemetry Stream */}
-          <div className="flex flex-col rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-sm">
+          <div className="flex flex-col rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[3px_3px_0px_#1E3A8A]">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="flex items-center gap-2.5 title-2 text-[#1E3A8A]">
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-700 bg-emerald-50 text-emerald-700">
