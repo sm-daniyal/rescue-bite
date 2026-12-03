@@ -192,3 +192,97 @@ async def test_reservation_rejection_flow():
         rejected_data = resp_reject.json()
         assert rejected_data["status"] == "rejected"
         assert rejected_data["rejection_reason"] == "item_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_student_session_surplus_publish_and_upi_payment():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Create / restore student session
+        resp_s1 = await client.post(
+            "/students/session",
+            json={"name": "Ananya Rao", "department": "ISE", "is_vegetarian": True},
+        )
+        assert resp_s1.status_code == 200
+        student = resp_s1.json()
+        assert student["name"] == "Ananya Rao"
+        assert student["department"] == "ISE"
+
+        # Same name (case-insensitive) updates existing student instead of duplicating
+        resp_s2 = await client.post(
+            "/students/session",
+            json={"name": "ananya rao", "department": "AIML", "is_vegetarian": False},
+        )
+        assert resp_s2.status_code == 200
+        assert resp_s2.json()["id"] == student["id"]
+        assert resp_s2.json()["department"] == "AIML"
+
+        # 2. Seed restaurant + menu item
+        async with AsyncSessionLocal() as session:
+            rest = Restaurant(
+                name="Malnad Kitchen Live",
+                lat=13.9320,
+                lng=75.5720,
+                cuisine_type="South Indian",
+                avg_prep_time_min=10,
+                reliability_score=0.96,
+            )
+            session.add(rest)
+            await session.flush()
+
+            item = MenuItem(
+                restaurant_id=rest.id,
+                name="Neer Dosa Meal",
+                base_price=100,
+                category="Meals",
+                is_vegetarian=True,
+            )
+            session.add(item)
+            await session.commit()
+            rest_id = rest.id
+            item_id = item.id
+
+        # 3. Verify GET /restaurants and GET /restaurants/{id}/menu
+        resp_rests = await client.get("/restaurants")
+        assert resp_rests.status_code == 200
+        assert any(r["id"] == rest_id for r in resp_rests.json())
+
+        resp_menu = await client.get(f"/restaurants/{rest_id}/menu")
+        assert resp_menu.status_code == 200
+        menu_items = resp_menu.json()
+        assert len(menu_items) == 1
+        assert menu_items[0]["name"] == "Neer Dosa Meal"
+
+        # 4. Publish live surplus deal from /partner endpoint
+        resp_pub = await client.post(
+            f"/restaurants/{rest_id}/surplus",
+            json={"item_id": item_id, "quantity": 6, "window_minutes": 45, "discount_pct": 50},
+        )
+        assert resp_pub.status_code == 201
+        deal = resp_pub.json()
+        assert deal["discount_pct"] == 50
+        assert deal["item"]["name"] == "Neer Dosa Meal"
+        deal_id = deal["id"]
+
+        # 5. Reserve via simulated UPI checkout
+        resp_res = await client.post(
+            "/reservations",
+            json={
+                "flash_deal_id": deal_id,
+                "student_id": student["id"],
+                "quantity": 2,
+                "payment_method": "upi",
+            },
+        )
+        assert resp_res.status_code == 201
+        res_data = resp_res.json()
+        assert res_data["payment_method"] == "upi"
+        assert res_data["payment_status"] == "paid"
+        assert res_data["transaction_id"].startswith("UPI-")
+        assert res_data["pickup_code"] is not None and len(res_data["pickup_code"]) == 4
+        assert res_data["item_name"] == "Neer Dosa Meal"
+        assert res_data["restaurant_name"] == "Malnad Kitchen Live"
+        assert res_data["student_name"] == "Ananya Rao"
+        assert res_data["unit_price"] == 50
+        assert res_data["total_price"] == 100
+
