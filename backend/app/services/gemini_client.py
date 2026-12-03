@@ -20,14 +20,19 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Configure once at import time
-try:
-    genai.configure(api_key=settings.gemini_api_key)
-    _model = genai.GenerativeModel("gemini-1.5-flash")
-    logger.info("Gemini Flash client initialised")
-except Exception as exc:  # broad — SDK init must not crash startup
-    _model = None
-    logger.warning("Gemini client init failed: %s — fallback mode active", exc)
+# Configure once at import time when a real API key is provided
+_PLACEHOLDER_KEYS = {"", "PLACEHOLDER", "your_gemini_api_key_here"}
+_model: Any = None
+if settings.gemini_api_key.strip() in _PLACEHOLDER_KEYS:
+    logger.info("Gemini API key not configured — deterministic fallback pricing active")
+else:
+    try:
+        genai.configure(api_key=settings.gemini_api_key)
+        _model = genai.GenerativeModel("gemini-1.5-flash")
+        logger.info("Gemini Flash client initialised")
+    except Exception as exc:  # broad — SDK init must not crash startup
+        _model = None
+        logger.warning("Gemini client init failed: %s — fallback mode active", exc)
 
 
 # ── Fallback constant ─────────────────────────────────────────────────────────

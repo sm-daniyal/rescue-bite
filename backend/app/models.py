@@ -124,6 +124,10 @@ class Reservation(Base):
         default="pending",
     )
     rejection_reason: Mapped[Optional[str]] = mapped_column(String(200))
+    payment_method: Mapped[str] = mapped_column(String(20), default="counter")
+    payment_status: Mapped[str] = mapped_column(String(24), default="pay_at_counter")
+    pickup_code: Mapped[Optional[str]] = mapped_column(String(8))
+    transaction_id: Mapped[Optional[str]] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(nullable=False)
     pickup_deadline: Mapped[datetime] = mapped_column(nullable=False)
 
