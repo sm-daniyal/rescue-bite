@@ -2,7 +2,8 @@
  * PartnerTerminal — the restaurant merchant POS page at route "/partner".
  *
  * Unified Oddit-inspired pale-mint canvas (#F4FAF8) + cobalt #1E3A8A borders,
- * hard offset shadows, floating pill controls, BrandLogo, and #FC8019 / #DBEAFE CTAs.
+ * hard offset shadows, live Surplus Publishing form (powered by Gemini Flash),
+ * and enriched reservation tickets showing dish name, student, payment status, and Pickup PIN.
  *
  * Zero emojis. Zero external brand mentions. Zero student browsing UI.
  */
@@ -21,21 +22,29 @@ import {
   ExternalLink,
   CheckCircle2,
   TrendingUp,
+  Plus,
+  KeyRound,
 } from 'lucide-react'
-import { api, type DashboardData, type Reservation } from '../lib/api'
+import {
+  api,
+  type DashboardData,
+  type MenuItem,
+  type Reservation,
+  type Restaurant,
+} from '../lib/api'
 import { API_BASE } from '../lib/constants'
 import { useSSE } from '../hooks/useSSE'
 import { BrandLogo } from '../components/BrandLogo'
 
-const RESTAURANTS = [
-  { id: 1, name: 'Hotel Samrat Ashok',       cuisine: 'South Indian' },
-  { id: 2, name: 'Sri Venkateshwara Grand',   cuisine: 'South Indian' },
-  { id: 3, name: 'Meenakshi Bhavan Darshini', cuisine: 'Darshini'     },
-  { id: 4, name: 'Hotel Jewel Rock',          cuisine: 'North Indian' },
-  { id: 5, name: 'Biryani Paradise',          cuisine: 'North Indian' },
-  { id: 6, name: 'Udupi Sri Krishna Sagar',   cuisine: 'South Indian' },
-  { id: 7, name: 'Sri Guru Darshini',         cuisine: 'Darshini'     },
-  { id: 8, name: 'Malnad Kitchen',            cuisine: 'South Indian' },
+const FALLBACK_RESTAURANTS: Restaurant[] = [
+  { id: 1, name: 'Hotel Samrat Ashok',       lat: 13.930, lng: 75.569, cuisine_type: 'South Indian', avg_prep_time_min: 10, reliability_score: 0.96 },
+  { id: 2, name: 'Sri Venkateshwara Grand',   lat: 13.932, lng: 75.571, cuisine_type: 'South Indian', avg_prep_time_min: 12, reliability_score: 0.94 },
+  { id: 3, name: 'Meenakshi Bhavan Darshini', lat: 13.928, lng: 75.566, cuisine_type: 'Darshini',     avg_prep_time_min: 8,  reliability_score: 0.97 },
+  { id: 4, name: 'Hotel Jewel Rock',          lat: 13.935, lng: 75.574, cuisine_type: 'North Indian', avg_prep_time_min: 15, reliability_score: 0.92 },
+  { id: 5, name: 'Biryani Paradise',          lat: 13.931, lng: 75.570, cuisine_type: 'North Indian', avg_prep_time_min: 10, reliability_score: 0.95 },
+  { id: 6, name: 'Udupi Sri Krishna Sagar',   lat: 13.927, lng: 75.565, cuisine_type: 'South Indian', avg_prep_time_min: 10, reliability_score: 0.96 },
+  { id: 7, name: 'Sri Guru Darshini',         lat: 13.929, lng: 75.567, cuisine_type: 'Darshini',     avg_prep_time_min: 8,  reliability_score: 0.95 },
+  { id: 8, name: 'Malnad Kitchen',            lat: 13.933, lng: 75.572, cuisine_type: 'South Indian', avg_prep_time_min: 12, reliability_score: 0.93 },
 ]
 
 const REJECT_REASONS: { value: string; label: string }[] = [
@@ -92,8 +101,10 @@ function MetricCard({
 }
 
 export function PartnerTerminal() {
+  const [restaurants, setRestaurants]   = useState<Restaurant[]>(FALLBACK_RESTAURANTS)
   const [restaurantId, setRestaurantId] = useState(5)
   const [data, setData]                 = useState<DashboardData | null>(null)
+  const [menu, setMenu]                 = useState<MenuItem[]>([])
   const [loading, setLoading]           = useState(true)
   const [fetchError, setFetchError]     = useState<string | null>(null)
   const [actionId, setActionId]         = useState<number | null>(null)
@@ -101,16 +112,43 @@ export function PartnerTerminal() {
   const [rejectReason, setRejectReason] = useState('item_unavailable')
   const [flash, setFlash]               = useState<{ text: string; ok: boolean } | null>(null)
 
+  // Live Surplus Publisher state
+  const [showPublish, setShowPublish]   = useState(false)
+  const [selectedItemId, setSelectedItemId] = useState<number>(0)
+  const [pubQty, setPubQty]             = useState(6)
+  const [pubWindow, setPubWindow]       = useState(45)
+  const [useAiPrice, setUseAiPrice]     = useState(true)
+  const [customDiscount, setCustomDiscount] = useState(45)
+  const [publishing, setPublishing]     = useState(false)
+
   const notify = (text: string, ok = true) => {
     setFlash({ text, ok })
-    setTimeout(() => setFlash(null), 4000)
+    setTimeout(() => setFlash(null), 4500)
   }
+
+  useEffect(() => {
+    api.getRestaurants()
+      .then(list => {
+        if (list.length > 0) {
+          setRestaurants(list)
+        }
+      })
+      .catch(() => {})
+  }, [])
 
   const load = useCallback(async (id: number) => {
     try {
       setLoading(true)
       setFetchError(null)
-      setData(await api.getRestaurantDashboard(id))
+      const [dash, items] = await Promise.all([
+        api.getRestaurantDashboard(id),
+        api.getRestaurantMenu(id),
+      ])
+      setData(dash)
+      setMenu(items)
+      if (items.length > 0) {
+        setSelectedItemId(items[0].id)
+      }
     } catch (e: unknown) {
       setFetchError(e instanceof Error ? e.message : 'Unable to connect to merchant API')
     } finally {
@@ -134,7 +172,7 @@ export function PartnerTerminal() {
               }
             : prev,
         )
-        notify(`New hold #RB ${r.id} arrived`)
+        notify(`New hold #RB ${r.id}${r.item_name ? ` (${r.item_name})` : ''} arrived`)
       } else if (event.type === 'reservation_update' && 'reservation' in event) {
         const r = event.reservation as Reservation
         setData(prev => {
@@ -151,6 +189,34 @@ export function PartnerTerminal() {
       }
     },
   })
+
+  const handlePublishSurplus = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedItemId) return
+    try {
+      setPublishing(true)
+      const created = await api.publishSurplus(restaurantId, {
+        item_id: selectedItemId,
+        quantity: pubQty,
+        window_minutes: pubWindow,
+        discount_pct: useAiPrice ? null : customDiscount,
+      })
+      setData(prev =>
+        prev
+          ? {
+              ...prev,
+              active_deals: [created, ...prev.active_deals],
+            }
+          : prev,
+      )
+      setShowPublish(false)
+      notify(`Published ${created.item?.name ?? 'deal'} at ${created.discount_pct}% OFF live to student feed`)
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Publish failed', false)
+    } finally {
+      setPublishing(false)
+    }
+  }
 
   const handleConfirm = async (id: number) => {
     try {
@@ -204,7 +270,7 @@ export function PartnerTerminal() {
     }
   }
 
-  const restaurant = RESTAURANTS.find(r => r.id === restaurantId)
+  const restaurant = restaurants.find(r => r.id === restaurantId) ?? data?.restaurant
 
   return (
     <div className="min-h-screen bg-[#F4FAF8] text-slate-900 font-sans">
@@ -213,7 +279,6 @@ export function PartnerTerminal() {
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6 py-4">
           <BrandLogo subtitle="Partner Terminal" />
 
-          {/* Floating White Pill Control Bar */}
           <div className="flex flex-wrap items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-3 py-1.5 shadow-[2px_2px_0px_#1E3A8A]">
             <StatusBadge status={sseStatus} />
 
@@ -223,9 +288,9 @@ export function PartnerTerminal() {
               aria-label="Select partner restaurant"
               className="min-h-[36px] rounded-full border border-[#1E3A8A]/25 bg-[#F4FAF8] px-3 py-1 body-5 text-[#1E3A8A] focus:border-[#1E3A8A] focus:outline-none"
             >
-              {RESTAURANTS.map(r => (
+              {restaurants.map(r => (
                 <option key={r.id} value={r.id}>
-                  {r.name} · {r.cuisine}
+                  {r.name} · {r.cuisine_type}
                 </option>
               ))}
             </select>
@@ -241,18 +306,20 @@ export function PartnerTerminal() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowPublish(v => !v)}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2 button-sm text-white shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5"
+            >
+              <Plus className="h-4 w-4" />
+              Post Surplus
+            </button>
             <Link
               to="/"
               className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               Student App
-            </Link>
-            <Link
-              to="/demo"
-              className="inline-flex min-h-[42px] items-center rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2 button-sm text-white shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5"
-            >
-              Demo Console
             </Link>
           </div>
         </div>
@@ -292,6 +359,121 @@ export function PartnerTerminal() {
       )}
 
       <main className="mx-auto max-w-6xl px-4 sm:px-6 py-8">
+        {/* Live Surplus Publisher Drawer */}
+        {showPublish && (
+          <section className="animate-reveal-down mb-8 rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[4px_4px_0px_#1E3A8A]">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#1E3A8A] bg-[#FC8019] text-white">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <div>
+                  <h2 className="title-1 text-[#1E3A8A]">Publish Live Kitchen Surplus</h2>
+                  <p className="caption-2 text-slate-600">
+                    Broadcasts immediately to all connected student phones via SSE.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPublish(false)}
+                className="rounded-lg px-3 py-1.5 button-sm text-slate-600 hover:bg-[#F4FAF8]"
+              >
+                Close
+              </button>
+            </div>
+
+            {menu.length === 0 ? (
+              <p className="body-6 text-slate-600">No menu items found for this kitchen.</p>
+            ) : (
+              <form onSubmit={e => void handlePublishSurplus(e)} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 items-end">
+                <div className="sm:col-span-2 lg:col-span-1">
+                  <label htmlFor="pub-item" className="caption-3 block text-[#1E3A8A] mb-1">
+                    Menu Dish
+                  </label>
+                  <select
+                    id="pub-item"
+                    value={selectedItemId}
+                    onChange={e => setSelectedItemId(Number(e.target.value))}
+                    className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:outline-none"
+                  >
+                    {menu.map(item => (
+                      <option key={item.id} value={item.id}>
+                        {item.name} (₹{item.base_price})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="pub-qty" className="caption-3 block text-[#1E3A8A] mb-1">
+                    Surplus Portions
+                  </label>
+                  <input
+                    id="pub-qty"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={pubQty}
+                    onChange={e => setPubQty(Math.max(1, Number(e.target.value)))}
+                    className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="pub-window" className="caption-3 block text-[#1E3A8A] mb-1">
+                    Break Window (Mins)
+                  </label>
+                  <select
+                    id="pub-window"
+                    value={pubWindow}
+                    onChange={e => setPubWindow(Number(e.target.value))}
+                    className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:outline-none"
+                  >
+                    <option value={30}>30 minutes</option>
+                    <option value={45}>45 minutes</option>
+                    <option value={60}>60 minutes</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <label className="flex items-center gap-2 caption-3 text-[#1E3A8A] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={useAiPrice}
+                      onChange={e => setUseAiPrice(e.target.checked)}
+                      className="h-4 w-4 accent-[#1E3A8A]"
+                    />
+                    <span>Use Gemini AI Discount</span>
+                  </label>
+                  {!useAiPrice && (
+                    <input
+                      type="number"
+                      min={25}
+                      max={65}
+                      value={customDiscount}
+                      onChange={e => setCustomDiscount(Number(e.target.value))}
+                      className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3 py-2 body-6 text-slate-900"
+                      placeholder="25 to 65 %"
+                    />
+                  )}
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={publishing}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-2.5 button-sm text-white shadow-[2px_2px_0px_#1E3A8A] hover:-translate-y-0.5 disabled:opacity-60"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>{publishing ? 'Publishing Live...' : 'Publish Deal to Student Feed'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+        )}
+
         {/* Restaurant Header */}
         <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
@@ -302,11 +484,11 @@ export function PartnerTerminal() {
               <div className="flex flex-wrap items-center gap-2.5">
                 <h1 className="heading-4 text-[#1E3A8A]">{restaurant?.name ?? 'Partner Outlet'}</h1>
                 <span className="rounded-full border border-[#1E3A8A] bg-[#DBEAFE] px-3 py-0.5 caption-3 text-[#1E3A8A]">
-                  {restaurant?.cuisine}
+                  {restaurant?.cuisine_type}
                 </span>
               </div>
               <p className="body-6 mt-1 text-slate-600">
-                Confirm incoming student holds within 10 minutes. Counter pay via Cash or UPI.
+                Confirm incoming holds within 10 minutes and verify student Pickup PINs at counter.
               </p>
             </div>
           </div>
@@ -363,15 +545,38 @@ export function PartnerTerminal() {
                   <div key={res.id} className="animate-pop-in rounded-xl border border-[#1E3A8A]/25 bg-[#F4FAF8] p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <div className="mb-1.5 flex items-center gap-2.5">
-                          <span className="title-3 text-slate-900">Hold #RB {res.id}</span>
+                        <div className="mb-1 flex flex-wrap items-center gap-2">
+                          <span className="title-3 text-slate-900">
+                            {res.item_name ?? `Hold #RB ${res.id}`}
+                          </span>
                           <span className="rounded-full border border-[#1E3A8A] bg-[#DBEAFE] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">
                             Qty {res.quantity}
                           </span>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 caption-3 ${
+                              res.payment_status === 'paid'
+                                ? 'bg-emerald-700 text-white'
+                                : 'border border-amber-700 bg-amber-50 text-amber-900'
+                            }`}
+                          >
+                            {res.payment_status === 'paid' ? 'Paid UPI' : 'Collect Cash/UPI'}
+                          </span>
                         </div>
-                        <div className="flex items-center gap-1.5 caption-1 text-slate-600">
-                          <Clock className="h-3.5 w-3.5 text-[#FC8019]" />
-                          Pickup by {new Date(res.pickup_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        <div className="caption-1 text-slate-700">
+                          Hold #RB {res.id} · {res.student_name ?? `Student #${res.student_id}`}
+                          {res.total_price ? ` · ₹${res.total_price}` : ''}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-3 caption-4 text-slate-600">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="h-3.5 w-3.5 text-[#FC8019]" />
+                            Pickup by {new Date(res.pickup_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                          {res.pickup_code && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#1E3A8A]">
+                              <KeyRound className="h-3.5 w-3.5" />
+                              PIN {res.pickup_code}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -399,7 +604,6 @@ export function PartnerTerminal() {
                       )}
                     </div>
 
-                    {/* Inline rejection reason */}
                     {rejectId === res.id && (
                       <div className="animate-reveal-down mt-3 rounded-xl border border-rose-700/40 bg-white p-3.5">
                         <div className="mb-2.5 flex items-center gap-1.5 body-4 text-rose-700">
@@ -461,15 +665,22 @@ export function PartnerTerminal() {
               ) : (
                 <div className="space-y-3">
                   {data.confirmed_reservations.map(r => (
-                    <div key={r.id} className="flex items-center justify-between gap-3 rounded-xl border border-[#1E3A8A]/25 bg-[#F4FAF8] px-4 py-3.5">
+                    <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1E3A8A]/25 bg-[#F4FAF8] px-4 py-3.5">
                       <div>
-                        <div className="flex items-center gap-2.5">
-                          <span className="title-4 text-slate-900">Hold #RB {r.id}</span>
-                          <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 caption-3 text-white">
-                            Confirmed
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="title-4 text-slate-900">
+                            {r.item_name ?? `Hold #RB ${r.id}`} (×{r.quantity})
                           </span>
+                          {r.pickup_code && (
+                            <span className="rounded-md border border-[#1E3A8A] bg-white px-2 py-0.5 caption-3 text-[#1E3A8A] tabular-nums">
+                              PIN {r.pickup_code}
+                            </span>
+                          )}
                         </div>
-                        <span className="caption-2 text-slate-600">Counter pay · Cash or UPI</span>
+                        <span className="caption-2 text-slate-600">
+                          {r.student_name ?? `Student #${r.student_id}`} · {r.payment_status === 'paid' ? 'Paid UPI' : 'Collect Cash/UPI'}
+                          {r.total_price ? ` · ₹${r.total_price}` : ''}
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -499,7 +710,7 @@ export function PartnerTerminal() {
 
               {!data || data.active_deals.length === 0 ? (
                 <p className="body-6 text-slate-600">
-                  No active deals. Deals publish automatically from the surplus engine.
+                  No active deals. Click Post Surplus above to publish unsold portions immediately.
                 </p>
               ) : (
                 <div className="space-y-3">

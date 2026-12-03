@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { FlashDeal } from '../lib/api'
 import { getFoodImage } from '../lib/foodImages'
+import { calcCampusDistanceKm, calcFuelCostInr } from '../lib/geo'
 
 export interface DealCardProps {
   deal: FlashDeal
@@ -76,7 +77,8 @@ export const DealCard: React.FC<DealCardProps> = ({
   const discountPct = deal.discount_pct
   const discountedPrice = Math.round(basePrice * (1 - discountPct / 100))
   const grossSavings = basePrice - discountedPrice
-  const estimatedFuelCost = 12
+  const distanceKm = calcCampusDistanceKm(deal.restaurant?.lat, deal.restaurant?.lng)
+  const estimatedFuelCost = calcFuelCostInr(distanceKm)
   const netSavings = Math.max(0, grossSavings - estimatedFuelCost)
   const isUrgent = !timeLeft.isExpired && timeLeft.minutes < 10
   const isVeg = deal.item?.is_vegetarian ?? false
@@ -142,7 +144,7 @@ export const DealCard: React.FC<DealCardProps> = ({
           {/* Distance badge — bottom-right */}
           <div className="absolute bottom-3 right-3 flex items-center gap-1 rounded-md bg-slate-950/90 px-2 py-1 text-white">
             <MapPin className="h-3.5 w-3.5" />
-            <span className="caption-4">2.1 km</span>
+            <span className="caption-4">{distanceKm} km</span>
           </div>
         </div>
 

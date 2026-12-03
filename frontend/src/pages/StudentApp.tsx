@@ -2,13 +2,12 @@
  * StudentApp — the consumer-facing page at route "/".
  *
  * Design: Oddit-inspired pale-mint canvas (#F4FAF8) with crisp #1E3A8A borders,
- * hard offset shadows, floating pill navigation, Manrope typography, and
- * food-first DealCard components.
+ * hard offset shadows, floating pill navigation, Manrope typography, real Haversine
+ * fuel math, Campus Student Onboarding, and simulated UPI Checkout.
  *
- * Zero emojis. Zero external brand mentions. Zero merchant controls.
+ * Zero emojis. Zero external brand mentions. Zero merchant/admin links.
  */
 import React, { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
 import {
   Leaf,
   CheckCircle2,
@@ -28,18 +27,24 @@ import {
   ArrowDown,
   ArrowUpDown,
   Star,
+  UserCheck,
+  LogOut,
+  KeyRound,
 } from 'lucide-react'
 import { useDeals } from '../hooks/useDeals'
 import { useSSE } from '../hooks/useSSE'
-import { api, type Reservation } from '../lib/api'
+import { api, type FlashDeal, type PaymentMethod, type Reservation, type StudentProfile } from '../lib/api'
 import { API_BASE } from '../lib/constants'
 import { DealCard } from '../components/DealCard'
 import { BreakBellToast } from '../components/BreakBellToast'
 import { TaglineReveal } from '../components/TaglineReveal'
 import { BrandLogo } from '../components/BrandLogo'
+import { CheckoutModal } from '../components/CheckoutModal'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type TabId = 'deals' | 'schedule' | 'holds' | 'impact'
+
+const STUDENT_STORAGE_KEY = 'rescuebite_student_session'
 
 const TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
   { id: 'deals',    label: 'Deals',    Icon: LayoutGrid    },
@@ -49,6 +54,7 @@ const TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
 ]
 
 const CATEGORIES = ['All', 'Meals', 'Biryani', 'Snacks', 'Breakfast', 'Combos']
+const DEPARTMENTS = ['Computer Science', 'Information Science', 'Electronics & Comm', 'Mechanical', 'Civil']
 
 const PARTNER_LOGOS = [
   'Biryani Paradise',
@@ -60,29 +66,134 @@ const PARTNER_LOGOS = [
 ]
 
 const BREAK_SLOTS = [
-  {
-    id:        0,
-    label:     'Morning Tiffin',
-    time:      '10:30 to 10:45',
-    status:    'Completed',
-    avg:       '42% avg',
-  },
-  {
-    id:        1,
-    label:     'Lunch Break',
-    time:      '13:00 to 14:00',
-    status:    'Active Now',
-    isCurrent: true,
-    avg:       '51% avg',
-  },
-  {
-    id:        2,
-    label:     'Evening Snacks',
-    time:      '16:30 to 16:45',
-    status:    'Scheduled',
-    avg:       '38% avg',
-  },
+  { id: 0, label: 'Morning Tiffin', time: '10:30 to 10:45', status: 'Completed',  avg: '42% avg' },
+  { id: 1, label: 'Lunch Break',    time: '13:00 to 14:00', status: 'Active Now', isCurrent: true, avg: '51% avg' },
+  { id: 2, label: 'Evening Snacks', time: '16:30 to 16:45', status: 'Scheduled',  avg: '38% avg' },
 ]
+
+// ─── Student Campus Entry Screen ──────────────────────────────────────────────
+function StudentEntryScreen({
+  onAuthenticated,
+}: {
+  onAuthenticated: (profile: StudentProfile) => void
+}) {
+  const [name, setName] = useState('')
+  const [department, setDepartment] = useState('Computer Science')
+  const [isVeg, setIsVeg] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const submitProfile = async (targetName: string, targetDept: string, targetVeg: boolean) => {
+    try {
+      setSubmitting(true)
+      setError(null)
+      const profile = await api.upsertStudentSession({
+        name: targetName,
+        department: targetDept,
+        is_vegetarian: targetVeg,
+      })
+      localStorage.setItem(STUDENT_STORAGE_KEY, JSON.stringify(profile))
+      onAuthenticated(profile)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to start student session')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (name.trim().length < 2) {
+      setError('Enter your name (at least 2 characters) to continue.')
+      return
+    }
+    await submitProfile(name.trim(), department, isVeg)
+  }
+
+  return (
+    <div className="min-h-dvh bg-[#F4FAF8] px-4 py-8 flex items-center justify-center font-sans">
+      <div className="animate-pop-in w-full max-w-md rounded-2xl border border-[#1E3A8A] bg-white p-6 sm:p-8 shadow-[4px_4px_0px_#1E3A8A]">
+        <BrandLogo subtitle="JNNCE Campus, Shivamogga" />
+
+        <h1 className="heading-4 mt-6 text-[#1E3A8A]">Enter campus food pass</h1>
+        <p className="body-6 mt-2 text-slate-600">
+          Unlock surplus break deals near JNNCE, lock counter holds with instant UPI or cash, and get your 4 digit pickup PIN.
+        </p>
+
+        {error && (
+          <div className="mt-4 rounded-xl border border-rose-700 bg-rose-50 px-3.5 py-2.5 caption-1 text-rose-900">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={e => void handleSubmit(e)} className="mt-5 space-y-4">
+          <div>
+            <label htmlFor="student-name" className="caption-3 block text-[#1E3A8A] mb-1">
+              Student Name
+            </label>
+            <input
+              id="student-name"
+              type="text"
+              required
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="e.g. Rahul Sharma"
+              className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 placeholder-slate-400 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="student-dept" className="caption-3 block text-[#1E3A8A] mb-1">
+              Department
+            </label>
+            <select
+              id="student-dept"
+              value={department}
+              onChange={e => setDepartment(e.target.value)}
+              className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+            >
+              {DEPARTMENTS.map(dept => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label className="flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] px-3.5 py-3 cursor-pointer">
+            <span className="body-5 text-slate-800">Default to Veg Only deals</span>
+            <input
+              type="checkbox"
+              checked={isVeg}
+              onChange={e => setIsVeg(e.target.checked)}
+              className="h-4 w-4 accent-[#1E3A8A]"
+            />
+          </label>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
+          >
+            <UserCheck className="h-4 w-4" />
+            <span>{submitting ? 'Entering Campus Feed...' : 'Enter Student App'}</span>
+          </button>
+        </form>
+
+        <hr className="my-5 border-slate-200" />
+
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => void submitProfile('Rahul Sharma', 'Computer Science', false)}
+          className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2.5 button-sm text-[#1E3A8A] transition-colors hover:bg-blue-100 disabled:opacity-60"
+        >
+          Quick Demo Sign In · Rahul Sharma (CS)
+        </button>
+      </div>
+    </div>
+  )
+}
 
 // ─── Skeleton Loader ──────────────────────────────────────────────────────────
 function DealCardSkeleton() {
@@ -109,6 +220,8 @@ function DesktopNav({
   connectionStatus,
   search,
   onSearch,
+  student,
+  onSignOut,
 }: {
   activeTab: TabId
   onSelectTab: (t: TabId) => void
@@ -116,6 +229,8 @@ function DesktopNav({
   connectionStatus: 'live' | 'reconnecting' | 'disconnected'
   search: string
   onSearch: (q: string) => void
+  student: StudentProfile
+  onSignOut: () => void
 }) {
   const [searchOpen, setSearchOpen] = useState(false)
 
@@ -199,12 +314,15 @@ function DesktopNav({
             <span className="caption-3 uppercase text-[#1E3A8A]">{connectionStatus}</span>
           </div>
 
-          <Link
-            to="/partner"
-            className="rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px"
+          <button
+            type="button"
+            onClick={onSignOut}
+            title="Switch student profile"
+            className="flex items-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-3.5 py-2 button-sm text-[#1E3A8A] shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5"
           >
-            Partner POS
-          </Link>
+            <span className="truncate max-w-28">{student.name}</span>
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+          </button>
         </div>
       </div>
     </header>
@@ -219,6 +337,8 @@ function MobileHeader({
   onSearch,
   showSearch,
   onToggleSearch,
+  student,
+  onSignOut,
 }: {
   connectionStatus: string
   dealCount: number
@@ -226,11 +346,13 @@ function MobileHeader({
   onSearch: (q: string) => void
   showSearch: boolean
   onToggleSearch: () => void
+  student: StudentProfile
+  onSignOut: () => void
 }) {
   return (
     <header className="md:hidden sticky top-0 z-30 border-b border-[#1E3A8A]/20 bg-[#F4FAF8]/95 backdrop-blur-md">
       <div className="flex items-center justify-between px-4 py-3">
-        <BrandLogo subtitle="JNNCE, Shivamogga" />
+        <BrandLogo subtitle={student.name} />
         <div className="flex items-center gap-2">
           <div
             className={`flex items-center gap-1.5 rounded-full border border-[#1E3A8A] px-2.5 py-1 caption-3 ${
@@ -251,6 +373,14 @@ function MobileHeader({
             className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#1E3A8A] bg-white text-[#1E3A8A] active:scale-[0.98]"
           >
             {showSearch ? <X className="h-5 w-5" /> : <Search className="h-5 w-5" />}
+          </button>
+          <button
+            type="button"
+            onClick={onSignOut}
+            aria-label="Switch student account"
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] text-[#1E3A8A] active:scale-[0.98]"
+          >
+            <LogOut className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -309,7 +439,7 @@ function HeroSection({
   dealCount,
   onBrowseClick,
 }: {
-  featuredDeal: ReturnType<typeof useDeals>['deals'][number] | undefined
+  featuredDeal: FlashDeal | undefined
   onReserve: (id: number) => void
   reservingId: number | null
   reservedDealId: number | undefined
@@ -319,7 +449,6 @@ function HeroSection({
   return (
     <section className="mb-10 pt-4 md:pt-8">
       <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-12">
-        {/* Left Editorial Copy */}
         <div className="lg:col-span-7">
           <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-4 py-1.5 shadow-[2px_2px_0px_#1E3A8A]">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
@@ -336,7 +465,7 @@ function HeroSection({
 
           <p className="body-2 mt-4 max-w-[680px] text-slate-700">
             AI priced surplus dishes from Shivamogga kitchens within 5 km of JNNCE.
-            Reserve your portion in one tap and pick up at the counter between classes.
+            Pay via UPI or at the counter and pick up with your 4 digit PIN.
           </p>
 
           <div className="mt-6 flex flex-wrap items-center gap-4">
@@ -356,7 +485,6 @@ function HeroSection({
           </div>
         </div>
 
-        {/* Right Live Food Showcase Card */}
         <div className="lg:col-span-5">
           {featuredDeal ? (
             <div>
@@ -491,25 +619,30 @@ function ReservationBanner({
 
   return (
     <div className={`animate-pop-in mb-6 rounded-2xl border p-4 shadow-[3px_3px_0px_#1E3A8A] ${statusColor}`}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
           {res.status === 'confirmed' ? (
-            <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-700" />
+            <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700" />
           ) : res.status === 'rejected' ? (
-            <XCircle className="h-6 w-6 shrink-0 text-rose-700" />
+            <XCircle className="mt-0.5 h-6 w-6 shrink-0 text-rose-700" />
           ) : (
-            <Clock className="h-6 w-6 shrink-0 text-amber-700 animate-spin" />
+            <Clock className="mt-0.5 h-6 w-6 shrink-0 text-amber-700 animate-spin" />
           )}
           <div>
-            <div className="flex items-center gap-2">
-              <span className="title-3 font-semibold text-slate-900">Hold #RB {res.id}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="title-3 font-semibold text-slate-900">
+                Hold #RB {res.id} {res.item_name ? `· ${res.item_name}` : ''}
+              </span>
               <span className={`rounded-full px-3 py-0.5 caption-3 uppercase ${statusBadge}`}>
                 {res.status}
               </span>
+              <span className="rounded-full border border-[#1E3A8A]/30 bg-white px-2.5 py-0.5 caption-3 text-[#1E3A8A]">
+                {res.payment_status === 'paid' ? 'Paid UPI' : 'Pay at Counter'}
+              </span>
             </div>
             <p className="body-5 mt-1 text-slate-800">
-              {res.status === 'pending' && 'Waiting for restaurant confirmation (10 min SLA).'}
-              {res.status === 'confirmed' && `Show Hold #RB ${res.id} at counter. Pay via Cash or UPI on pickup.`}
+              {res.status === 'pending' && 'Waiting for kitchen confirmation (10 min SLA).'}
+              {res.status === 'confirmed' && `Confirmed by ${res.restaurant_name ?? 'kitchen'}. Show your Pickup PIN at the counter.`}
               {res.status === 'rejected' && `Unavailable: ${res.rejection_reason ?? 'sold out at counter'}.`}
               {res.status === 'completed' && 'Meal rescued. Order complete.'}
             </p>
@@ -518,15 +651,24 @@ function ReservationBanner({
             </p>
           </div>
         </div>
-        {(res.status === 'completed' || res.status === 'rejected') && (
-          <button
-            type="button"
-            onClick={onDismiss}
-            className="button-sm text-slate-700 hover:underline shrink-0"
-          >
-            Dismiss
-          </button>
-        )}
+
+        <div className="flex items-center gap-3">
+          {res.pickup_code && res.status !== 'rejected' && (
+            <div className="flex items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-white px-3 py-2">
+              <KeyRound className="h-4 w-4 text-[#FC8019]" />
+              <span className="caption-3 text-[#1E3A8A] tabular-nums">PIN {res.pickup_code}</span>
+            </div>
+          )}
+          {(res.status === 'completed' || res.status === 'rejected') && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="button-sm text-slate-700 hover:underline shrink-0"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -549,7 +691,7 @@ function DealsTab({
   category,
   onCategory,
 }: {
-  deals: ReturnType<typeof useDeals>['deals']
+  deals: FlashDeal[]
   loading: boolean
   error: string | null
   refreshDeals: () => void
@@ -645,7 +787,6 @@ function DealsTab({
 
   return (
     <div id="live-deals-feed">
-      {/* Filter Bar */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none snap-x-mandatory">
           {CATEGORIES.map(cat => (
@@ -704,12 +845,10 @@ function DealsTab({
         </div>
       </div>
 
-      {/* Break Timeline (Desktop) */}
       <div className="hidden md:block">
         <BreakTimeline activeSlot={activeSlot} onSelect={onSelectSlot} />
       </div>
 
-      {/* Mobile Active Break Strip */}
       <div className="md:hidden mb-4 flex items-center justify-between rounded-2xl border border-[#1E3A8A] bg-white px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="h-2.5 w-2.5 rounded-full bg-[#FC8019] animate-pulse" />
@@ -732,9 +871,7 @@ function DealsTab({
         </div>
       ) : (
         <>
-          {/* Desktop 3-column break slot layout */}
           <div className="hidden md:grid grid-cols-3 gap-6">
-            {/* Morning */}
             <div className="space-y-4">
               <div className="flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-white px-4 py-2.5">
                 <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Morning Tiffin</span>
@@ -750,7 +887,6 @@ function DealsTab({
               )}
             </div>
 
-            {/* Lunch */}
             <div className="space-y-4">
               <div className="flex items-center justify-between rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2.5 text-white shadow-[2px_2px_0px_#1E3A8A]">
                 <span className="title-4 uppercase tracking-wide">Lunch Break</span>
@@ -766,7 +902,6 @@ function DealsTab({
               )}
             </div>
 
-            {/* Evening */}
             <div className="space-y-4">
               <div className="flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-white px-4 py-2.5">
                 <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Evening Snacks</span>
@@ -783,7 +918,6 @@ function DealsTab({
             </div>
           </div>
 
-          {/* Mobile single column */}
           <div className="md:hidden space-y-4">
             {filtered.map((d, idx) => (
               <DealCard key={d.id} index={idx} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
@@ -837,7 +971,7 @@ function HoldsTab({ reservation }: { reservation: Reservation | null }) {
         </div>
         <h2 className="heading-6 text-slate-900">No Active Holds</h2>
         <p className="body-6 mx-auto mt-2 max-w-sm text-slate-600">
-          When you reserve a flash deal, your 30 minute counter hold appears here.
+          When you reserve a flash deal, your 30 minute counter hold and 4 digit pickup PIN appear here.
         </p>
       </div>
     )
@@ -852,16 +986,32 @@ function HoldsTab({ reservation }: { reservation: Reservation | null }) {
 
   return (
     <div className="animate-tab-enter animate-pop-in rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[3px_3px_0px_#1E3A8A]">
-      <div className="mb-5 flex items-center gap-3">
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-700 bg-emerald-50">
-          <CheckCircle2 className="h-6 w-6 text-emerald-700" />
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-700 bg-emerald-50">
+            <CheckCircle2 className="h-6 w-6 text-emerald-700" />
+          </div>
+          <div>
+            <span className="title-1 text-slate-900">
+              Hold #RB {reservation.id} {reservation.item_name ? `· ${reservation.item_name}` : ''}
+            </span>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-emerald-700 px-3 py-0.5 caption-3 uppercase text-white">
+                {reservation.status}
+              </span>
+              <span className="rounded-full border border-[#1E3A8A] bg-[#DBEAFE] px-3 py-0.5 caption-3 text-[#1E3A8A]">
+                {reservation.payment_status === 'paid' ? 'Paid via UPI' : 'Pay at Counter'}
+              </span>
+            </div>
+          </div>
         </div>
-        <div>
-          <span className="title-1 text-slate-900">Active Hold #RB {reservation.id}</span>
-          <span className="ml-3 rounded-full bg-emerald-700 px-3 py-0.5 caption-3 uppercase text-white">
-            {reservation.status}
-          </span>
-        </div>
+
+        {reservation.pickup_code && (
+          <div className="rounded-xl border border-[#1E3A8A] bg-[#F4FAF8] px-4 py-2 text-center shadow-[2px_2px_0px_#1E3A8A]">
+            <div className="caption-4 uppercase text-slate-500">Pickup PIN</div>
+            <div className="heading-5 text-[#1E3A8A] tabular-nums">{reservation.pickup_code}</div>
+          </div>
+        )}
       </div>
 
       {/* Pickup Status Stepper */}
@@ -885,8 +1035,15 @@ function HoldsTab({ reservation }: { reservation: Reservation | null }) {
 
       <div className="rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] p-4 space-y-2">
         <p className="body-2 text-slate-800">
-          Quantity: {reservation.quantity} portion · Counter pay via Cash or UPI on pickup.
+          {reservation.restaurant_name ? `${reservation.restaurant_name} · ` : ''}
+          Quantity: {reservation.quantity} portion
+          {reservation.total_price !== null && reservation.total_price !== undefined ? ` · Total ₹${reservation.total_price}` : ''}
         </p>
+        {reservation.transaction_id && (
+          <p className="caption-1 font-mono text-[#1E3A8A]">
+            UPI Ref: {reservation.transaction_id}
+          </p>
+        )}
         <p className="body-1 text-emerald-800">
           Pickup deadline: {new Date(reservation.pickup_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
         </p>
@@ -936,17 +1093,26 @@ function ImpactTab({ dealCount }: { dealCount: number }) {
 
 // ─── Main StudentApp ──────────────────────────────────────────────────────────
 export function StudentApp() {
-  const STUDENT_ID = 1
+  const [student, setStudent] = useState<StudentProfile | null>(() => {
+    try {
+      const saved = localStorage.getItem(STUDENT_STORAGE_KEY)
+      return saved ? (JSON.parse(saved) as StudentProfile) : null
+    } catch {
+      return null
+    }
+  })
 
-  const { deals, loading, error, connectionStatus, refreshDeals } = useDeals({ studentId: STUDENT_ID })
+  const studentId = student?.id ?? 1
+  const { deals, loading, error, connectionStatus, refreshDeals } = useDeals({ studentId })
 
   const [activeTab,    setActiveTab]    = useState<TabId>('deals')
   const [activeSlot,   setActiveSlot]   = useState(1)
   const [search,       setSearch]       = useState('')
   const [showSearch,   setShowSearch]   = useState(false)
-  const [vegOnly,      setVegOnly]      = useState(false)
+  const [vegOnly,      setVegOnly]      = useState(() => student?.is_vegetarian ?? false)
   const [category,     setCategory]     = useState('All')
 
+  const [checkoutDeal,     setCheckoutDeal]     = useState<FlashDeal | null>(null)
   const [reservation,      setReservation]      = useState<Reservation | null>(null)
   const [reservingId,      setReservingId]      = useState<number | null>(null)
   const [reservationError, setReservationError] = useState<string | null>(null)
@@ -954,8 +1120,9 @@ export function StudentApp() {
   const [breakBellOpen,  setBreakBellOpen]  = useState(false)
   const [breakBellCount, setBreakBellCount] = useState(0)
 
-  const sseUrl = `${API_BASE}/sse/student/${STUDENT_ID}`
+  const sseUrl = student ? `${API_BASE}/sse/student/${student.id}` : null
   useSSE(sseUrl, {
+    enabled: Boolean(student),
     onMessage: event => {
       if (event.type === 'break_bell' && 'deals' in event) {
         setBreakBellCount((event.deals as unknown[]).length)
@@ -966,26 +1133,60 @@ export function StudentApp() {
     },
   })
 
-  const handleReserve = async (dealId: number) => {
+  const handleOpenCheckout = (dealId: number) => {
+    const found = deals.find(d => d.id === dealId) ?? null
+    setReservationError(null)
+    setCheckoutDeal(found)
+  }
+
+  const handleConfirmCheckout = async (payload: {
+    dealId: number
+    quantity: number
+    paymentMethod: PaymentMethod
+    transactionId?: string
+  }) => {
+    if (!student) return
     try {
-      setReservingId(dealId)
+      setReservingId(payload.dealId)
       setReservationError(null)
-      const res = await api.createReservation({ flash_deal_id: dealId, student_id: STUDENT_ID, quantity: 1 })
+      const res = await api.createReservation({
+        flash_deal_id: payload.dealId,
+        student_id: student.id,
+        quantity: payload.quantity,
+        payment_method: payload.paymentMethod,
+        transaction_id: payload.transactionId,
+      })
       setReservation(res)
+      setCheckoutDeal(null)
     } catch (err: unknown) {
       setReservationError(err instanceof Error ? err.message : 'Reservation failed')
+      setCheckoutDeal(null)
     } finally {
       setReservingId(null)
     }
+  }
+
+  const handleSignOut = () => {
+    localStorage.removeItem(STUDENT_STORAGE_KEY)
+    setStudent(null)
+    setReservation(null)
   }
 
   const scrollToFeed = () => {
     document.getElementById('live-deals-feed')?.scrollIntoView({ behavior: 'smooth' })
   }
 
+  const handleAuthenticated = (profile: StudentProfile) => {
+    setStudent(profile)
+    setVegOnly(profile.is_vegetarian)
+  }
+
+  if (!student) {
+    return <StudentEntryScreen onAuthenticated={handleAuthenticated} />
+  }
+
   return (
     <div className="flex flex-col h-dvh bg-[#F4FAF8] text-slate-900 font-sans overflow-hidden">
-      {/* Toast (desktop only) */}
       <div className="hidden md:block">
         <BreakBellToast
           open={breakBellOpen}
@@ -996,7 +1197,14 @@ export function StudentApp() {
         />
       </div>
 
-      {/* Desktop Floating Pill Navbar */}
+      <CheckoutModal
+        key={checkoutDeal?.id ?? 'closed'}
+        deal={checkoutDeal}
+        isSubmitting={reservingId !== null}
+        onClose={() => setCheckoutDeal(null)}
+        onConfirm={handleConfirmCheckout}
+      />
+
       <DesktopNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -1004,9 +1212,10 @@ export function StudentApp() {
         connectionStatus={connectionStatus}
         search={search}
         onSearch={setSearch}
+        student={student}
+        onSignOut={handleSignOut}
       />
 
-      {/* Mobile Header */}
       <MobileHeader
         connectionStatus={connectionStatus}
         dealCount={deals.length}
@@ -1014,9 +1223,10 @@ export function StudentApp() {
         onSearch={setSearch}
         showSearch={showSearch}
         onToggleSearch={() => setShowSearch(v => !v)}
+        student={student}
+        onSignOut={handleSignOut}
       />
 
-      {/* Scrollable Content */}
       <main className="flex-1 overflow-y-auto scroll-smooth-touch">
         {breakBellOpen && (
           <BreakBellBanner
@@ -1029,12 +1239,10 @@ export function StudentApp() {
         )}
 
         <div className="mx-auto w-full max-w-7xl px-4 py-6 md:px-6 md:py-8">
-          {/* Reservation banner */}
           {reservation && (
             <ReservationBanner res={reservation} onDismiss={() => setReservation(null)} />
           )}
 
-          {/* Error banner */}
           {reservationError && (
             <div className="mb-6 flex items-center justify-between rounded-xl border border-rose-700 bg-rose-50 px-4 py-3 body-5 text-rose-800">
               <span>{reservationError}</span>
@@ -1048,7 +1256,7 @@ export function StudentApp() {
             <>
               <HeroSection
                 featuredDeal={deals[0]}
-                onReserve={handleReserve}
+                onReserve={handleOpenCheckout}
                 reservingId={reservingId}
                 reservedDealId={reservation?.flash_deal_id}
                 dealCount={deals.length}
@@ -1062,7 +1270,7 @@ export function StudentApp() {
                 refreshDeals={refreshDeals}
                 activeSlot={activeSlot}
                 onSelectSlot={setActiveSlot}
-                onReserve={handleReserve}
+                onReserve={handleOpenCheckout}
                 reservingId={reservingId}
                 reservedDealId={reservation?.flash_deal_id}
                 search={search}
@@ -1080,7 +1288,7 @@ export function StudentApp() {
           {activeTab === 'holds'    && <HoldsTab reservation={reservation} />}
           {activeTab === 'impact'   && <ImpactTab dealCount={deals.length} />}
 
-          {/* Footer */}
+          {/* Pure Consumer Footer */}
           <footer className="mt-12 pt-6 pb-4 text-center">
             <hr className="mb-6 border-[#1E3A8A]/20" />
             <div className="flex flex-wrap items-center justify-center gap-6 caption-1 text-slate-600">
@@ -1092,12 +1300,7 @@ export function StudentApp() {
                 <Leaf className="h-4 w-4 text-emerald-600" />
                 <span>Zero Food Waste</span>
               </div>
-              <Link to="/partner" className="text-[#1E3A8A] font-semibold hover:underline">
-                Partner POS
-              </Link>
-              <Link to="/demo" className="text-[#1E3A8A] font-semibold hover:underline">
-                Demo Console
-              </Link>
+              <span className="text-slate-400">Signed in as {student.name} ({student.department})</span>
             </div>
             <p className="caption-4 mt-3 text-slate-500">
               RescueBite Campus Network · JNNCE, Shivamogga
