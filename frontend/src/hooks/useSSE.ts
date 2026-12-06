@@ -15,6 +15,7 @@ export type SSEConnectionStatus = 'live' | 'reconnecting' | 'disconnected'
 
 export interface UseSSEOptions<T = SSEEvent> {
   enabled?: boolean
+  onOpen?: () => void
   onMessage?: (event: T) => void
   onError?: (error: Event) => void
   maxReconnectAttempts?: number
@@ -43,6 +44,7 @@ export function useSSE<T = SSEEvent>(
 ): UseSSEReturn<T> {
   const {
     enabled = true,
+    onOpen,
     onMessage,
     onError,
     maxReconnectAttempts = 10,
@@ -56,15 +58,18 @@ export function useSSE<T = SSEEvent>(
 
   const eventSourceRef = useRef<EventSource | null>(null)
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const connectRef = useRef<() => void>(() => {})
   const attemptsRef = useRef<number>(0)
+  const onOpenRef = useRef(onOpen)
   const onMessageRef = useRef(onMessage)
   const onErrorRef = useRef(onError)
 
   // Keep callback refs fresh without resetting effect
   useEffect(() => {
+    onOpenRef.current = onOpen
     onMessageRef.current = onMessage
     onErrorRef.current = onError
-  }, [onMessage, onError])
+  }, [onOpen, onMessage, onError])
 
   const cleanup = useCallback(() => {
     if (reconnectTimeoutRef.current) {
@@ -86,13 +91,14 @@ export function useSSE<T = SSEEvent>(
     }
 
     try {
-      const es = new EventSource(url)
+      const es = new EventSource(url, { withCredentials: true })
       eventSourceRef.current = es
 
       es.onopen = () => {
         setStatus('live')
         setError(null)
         attemptsRef.current = 0
+        onOpenRef.current?.()
       }
 
       es.onmessage = (event: MessageEvent<string>) => {
@@ -119,7 +125,7 @@ export function useSSE<T = SSEEvent>(
           )
           attemptsRef.current += 1
           reconnectTimeoutRef.current = setTimeout(() => {
-            connect()
+            connectRef.current()
           }, delay)
         } else {
           setStatus('disconnected')
@@ -134,8 +140,12 @@ export function useSSE<T = SSEEvent>(
   }, [url, enabled, cleanup, initialRetryDelayMs, maxRetryDelayMs, maxReconnectAttempts])
 
   useEffect(() => {
-    connect()
+    connectRef.current = connect
+    const timer = setTimeout(() => {
+      connect()
+    }, 0)
     return () => {
+      clearTimeout(timer)
       cleanup()
     }
   }, [connect, cleanup])

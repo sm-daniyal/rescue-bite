@@ -13,13 +13,19 @@ export function TaglineReveal({ text }: TaglineRevealProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const words = text.split(' ')
   const [revealedCount, setRevealedCount] = useState(() =>
-    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
       ? words.length
       : 0,
   )
 
   useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
       return
     }
 

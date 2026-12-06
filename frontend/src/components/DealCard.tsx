@@ -21,6 +21,24 @@ export interface DealCardProps {
   index?: number
 }
 
+function computeDealTimeLeft(dealWindowStart: string, dealWindowEnd: string) {
+  const now = Date.now()
+  const start = new Date(dealWindowStart).getTime()
+  const end = new Date(dealWindowEnd).getTime()
+  const total = Math.max(end - start, 60_000)
+  const diff = end - now
+
+  if (diff <= 0) {
+    return { minutes: 0, seconds: 0, pctRemaining: 0, isExpired: true }
+  }
+
+  const totalSeconds = Math.floor(diff / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  const pctRemaining = Math.max(6, Math.min(100, Math.round((diff / total) * 100)))
+  return { minutes, seconds, pctRemaining, isExpired: false }
+}
+
 export const DealCard: React.FC<DealCardProps> = ({
   deal,
   onReserve,
@@ -34,36 +52,11 @@ export const DealCard: React.FC<DealCardProps> = ({
     seconds: number
     pctRemaining: number
     isExpired: boolean
-  }>({
-    minutes: 0,
-    seconds: 0,
-    pctRemaining: 100,
-    isExpired: false,
-  })
+  }>(() => computeDealTimeLeft(deal.deal_window_start, deal.deal_window_end))
 
   useEffect(() => {
-    const calculateTimeLeft = () => {
-      const now = new Date().getTime()
-      const start = new Date(deal.deal_window_start).getTime()
-      const end = new Date(deal.deal_window_end).getTime()
-      const total = Math.max(end - start, 60_000)
-      const diff = end - now
-
-      if (diff <= 0) {
-        return { minutes: 0, seconds: 0, pctRemaining: 0, isExpired: true }
-      }
-
-      const totalSeconds = Math.floor(diff / 1000)
-      const minutes = Math.floor(totalSeconds / 60)
-      const seconds = totalSeconds % 60
-      const pctRemaining = Math.max(6, Math.min(100, Math.round((diff / total) * 100)))
-      return { minutes, seconds, pctRemaining, isExpired: false }
-    }
-
-    setTimeLeft(calculateTimeLeft())
-
     const interval = setInterval(() => {
-      const updated = calculateTimeLeft()
+      const updated = computeDealTimeLeft(deal.deal_window_start, deal.deal_window_end)
       setTimeLeft(updated)
       if (updated.isExpired) {
         clearInterval(interval)
@@ -82,6 +75,8 @@ export const DealCard: React.FC<DealCardProps> = ({
   const netSavings = Math.max(0, grossSavings - estimatedFuelCost)
   const isUrgent = !timeLeft.isExpired && timeLeft.minutes < 10
   const isVeg = deal.item?.is_vegetarian ?? false
+  const portionsLeft = deal.portions_remaining ?? deal.portions_total ?? 6
+  const isSoldOut = portionsLeft <= 0
 
   const imageUrl = getFoodImage(deal.item?.name ?? '', deal.item?.category ?? '')
   const staggerMs = Math.min(index * 60, 360)
@@ -169,7 +164,7 @@ export const DealCard: React.FC<DealCardProps> = ({
           {/* Pickup window meter */}
           <div className="mt-3">
             <div className="mb-1 flex items-center justify-between caption-5 text-slate-500">
-              <span>{isUrgent ? 'Closing soon' : 'Pickup window open'}</span>
+              <span>{isUrgent ? 'Closing soon' : `${portionsLeft} portions left`}</span>
               <span className="tabular-nums">{timeLeft.pctRemaining}% left</span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2EDE9]">
@@ -201,9 +196,9 @@ export const DealCard: React.FC<DealCardProps> = ({
                 <CheckCircle2 className="h-4 w-4" />
                 Reserved
               </span>
-            ) : timeLeft.isExpired ? (
+            ) : timeLeft.isExpired || isSoldOut ? (
               <span className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-300 bg-slate-100 px-3 py-2 text-slate-500 button-sm">
-                Ended
+                {isSoldOut ? 'Sold Out' : 'Ended'}
               </span>
             ) : (
               <button

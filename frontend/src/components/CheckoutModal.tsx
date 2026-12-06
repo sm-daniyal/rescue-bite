@@ -1,17 +1,21 @@
 import React, { useEffect, useState } from 'react'
 import {
   CheckCircle2,
-  Clock,
   CreditCard,
   Loader2,
   Minus,
   Plus,
   ShieldCheck,
   Smartphone,
-  Wallet,
   X,
 } from 'lucide-react'
-import type { FlashDeal, PaymentMethod } from '../lib/api'
+import {
+  api,
+  type FlashDeal,
+  type Reservation,
+  type ReservationCheckoutOut,
+} from '../lib/api'
+import { hmacSha256Hex } from '../lib/cryptoHmac'
 import { getFoodImage } from '../lib/foodImages'
 import { calcCampusDistanceKm, calcFuelCostInr } from '../lib/geo'
 
@@ -21,29 +25,51 @@ const UPI_APPS = [
   { id: 'paytm', label: 'Paytm UPI' },
 ]
 
+interface RazorpayHandlerResponse {
+  razorpay_order_id: string
+  razorpay_payment_id: string
+  razorpay_signature: string
+}
+
+interface RazorpayOptions {
+  key: string
+  amount: number
+  currency: string
+  name: string
+  description: string
+  order_id: string
+  handler: (response: RazorpayHandlerResponse) => void
+  modal?: { ondismiss?: () => void }
+  theme?: { color?: string }
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: RazorpayOptions) => { open: () => void }
+  }
+}
+
 interface CheckoutModalProps {
   deal: FlashDeal | null
   isSubmitting: boolean
   onClose: () => void
-  onConfirm: (payload: {
-    dealId: number
-    quantity: number
-    paymentMethod: PaymentMethod
-    transactionId?: string
-  }) => Promise<void>
+  onCompleted: (reservation: Reservation) => void
+  onError: (msg: string) => void
 }
 
 export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   deal,
   isSubmitting,
   onClose,
-  onConfirm,
+  onCompleted,
+  onError,
 }) => {
   const [quantity, setQuantity] = useState(1)
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi')
   const [selectedUpiApp, setSelectedUpiApp] = useState('gpay')
   const [upiId, setUpiId] = useState('student@okaxis')
+  const [pendingOrder, setPendingOrder] = useState<ReservationCheckoutOut | null>(null)
   const [authorizing, setAuthorizing] = useState(false)
+  const [localError, setLocalError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!deal) return
@@ -58,35 +84,91 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
 
   if (!deal) return null
 
+  const maxOrderable = Math.max(1, Math.min(3, deal.portions_remaining ?? 3))
+  const safeQty = Math.min(quantity, maxOrderable)
   const basePrice = deal.item?.base_price ?? 100
   const unitPrice = Math.round(basePrice * (1 - deal.discount_pct / 100))
-  const totalPayable = unitPrice * quantity
-  const grossSavings = (basePrice - unitPrice) * quantity
+  const totalPayable = unitPrice * safeQty
+  const grossSavings = (basePrice - unitPrice) * safeQty
   const distKm = calcCampusDistanceKm(deal.restaurant?.lat, deal.restaurant?.lng)
   const fuelInr = calcFuelCostInr(distKm)
   const netSavings = Math.max(0, grossSavings - fuelInr)
   const imageUrl = getFoodImage(deal.item?.name ?? '', deal.item?.category ?? '')
 
-  const handleProceed = async () => {
-    if (paymentMethod === 'upi') {
+  const handleStartCheckout = async () => {
+    try {
       setAuthorizing(true)
-      await new Promise(resolve => setTimeout(resolve, 1100))
-      const txId = `UPI-${selectedUpiApp.toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`
-      setAuthorizing(false)
-      await onConfirm({
-        dealId: deal.id,
-        quantity,
-        paymentMethod: 'upi',
-        transactionId: txId,
+      setLocalError(null)
+      const checkout = await api.createReservation({
+        flash_deal_id: deal.id,
+        quantity: safeQty,
+        payment_method: 'razorpay_upi',
       })
-      return
-    }
 
-    await onConfirm({
-      dealId: deal.id,
-      quantity,
-      paymentMethod: 'counter',
-    })
+      if (window.Razorpay && checkout.razorpay_key_id !== 'rzp_test_dev_sandbox') {
+        const rzp = new window.Razorpay({
+          key: checkout.razorpay_key_id,
+          amount: checkout.amount_paise,
+          currency: checkout.currency,
+          name: 'RescueBite',
+          description: `${deal.item?.name ?? 'Surplus Meal'} — ${deal.restaurant?.name ?? 'Partner Kitchen'}`,
+          order_id: checkout.razorpay_order_id,
+          handler: async (resp: RazorpayHandlerResponse) => {
+            try {
+              setAuthorizing(true)
+              const confirmed = await api.verifyRazorpayPayment({
+                reservation_id: checkout.reservation.id,
+                razorpay_order_id: resp.razorpay_order_id,
+                razorpay_payment_id: resp.razorpay_payment_id,
+                razorpay_signature: resp.razorpay_signature,
+              })
+              onCompleted(confirmed)
+            } catch (err: unknown) {
+              const msg = err instanceof Error ? err.message : 'Payment verification failed'
+              setLocalError(msg)
+              onError(msg)
+            } finally {
+              setAuthorizing(false)
+            }
+          },
+          modal: {
+            ondismiss: () => setAuthorizing(false),
+          },
+          theme: { color: '#1E3A8A' },
+        })
+        rzp.open()
+        return
+      }
+
+      // Sandbox test flow (development mode) — awaits explicit user confirmation click
+      setPendingOrder(checkout)
+      setAuthorizing(false)
+    } catch (err: unknown) {
+      setAuthorizing(false)
+      const msg = err instanceof Error ? err.message : 'Failed to lock surplus order'
+      setLocalError(msg)
+    }
+  }
+
+  const handleConfirmSandboxUpi = async () => {
+    if (!pendingOrder) return
+    try {
+      setAuthorizing(true)
+      setLocalError(null)
+      const payId = `pay_${selectedUpiApp}_${Date.now()}`
+      const sig = hmacSha256Hex('dev_razorpay_test_secret', `${pendingOrder.razorpay_order_id}|${payId}`)
+      const verified = await api.verifyRazorpayPayment({
+        reservation_id: pendingOrder.reservation.id,
+        razorpay_order_id: pendingOrder.razorpay_order_id,
+        razorpay_payment_id: payId,
+        razorpay_signature: sig,
+      })
+      onCompleted(verified)
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : 'Sandbox payment failed')
+    } finally {
+      setAuthorizing(false)
+    }
   }
 
   const busy = authorizing || isSubmitting
@@ -104,10 +186,10 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#1E3A8A] bg-[#DBEAFE] px-3 py-0.5 caption-3 text-[#1E3A8A]">
               <CreditCard className="h-3.5 w-3.5" />
-              Counter Hold Checkout
+              Razorpay UPI Prepaid
             </span>
             <h2 id="checkout-title" className="heading-5 mt-2 text-[#1E3A8A]">
-              Confirm your pickup hold
+              {pendingOrder ? 'Authorize UPI Payment' : 'Confirm your pickup order'}
             </h2>
           </div>
           <button
@@ -121,6 +203,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </button>
         </div>
 
+        {localError && (
+          <div className="mt-3 rounded-xl border border-rose-700 bg-rose-50 px-3.5 py-2.5 caption-1 text-rose-900">
+            {localError}
+          </div>
+        )}
+
         {/* Dish Summary Card */}
         <div className="mt-4 flex items-center gap-3.5 rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] p-3">
           <img
@@ -131,7 +219,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           <div className="min-w-0 flex-1">
             <h3 className="title-3 truncate text-slate-900">{deal.item?.name}</h3>
             <p className="caption-2 truncate text-slate-600">
-              {deal.restaurant?.name} · {distKm} km away
+              {deal.restaurant?.name} · {distKm} km away · {deal.portions_remaining ?? 6} left
             </p>
             <div className="mt-1 flex items-center gap-2">
               <span className="body-4 text-[#1E3A8A]">₹{unitPrice} each</span>
@@ -143,116 +231,87 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </div>
         </div>
 
-        {/* Quantity Selector */}
-        <div className="mt-4 flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-white px-4 py-3">
-          <div>
-            <div className="title-4 text-slate-900">Portions</div>
-            <div className="caption-4 text-slate-500">Self pickup within 30 mins</div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={busy || quantity <= 1}
-              onClick={() => setQuantity(q => Math.max(1, q - 1))}
-              aria-label="Decrease quantity"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#1E3A8A] bg-[#F4FAF8] text-[#1E3A8A] disabled:opacity-40"
-            >
-              <Minus className="h-4 w-4" />
-            </button>
-            <span className="w-8 text-center title-2 text-[#1E3A8A] tabular-nums">{quantity}</span>
-            <button
-              type="button"
-              disabled={busy || quantity >= 3}
-              onClick={() => setQuantity(q => Math.min(3, q + 1))}
-              aria-label="Increase quantity"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#1E3A8A] bg-[#F4FAF8] text-[#1E3A8A] disabled:opacity-40"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Payment Method Toggle */}
-        <div className="mt-4 space-y-3">
-          <div className="title-4 text-[#1E3A8A]">Select Payment Method</div>
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setPaymentMethod('upi')}
-              className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
-                paymentMethod === 'upi'
-                  ? 'border-[#1E3A8A] bg-[#DBEAFE]/60 shadow-[2px_2px_0px_#1E3A8A]'
-                  : 'border-[#1E3A8A]/25 bg-white hover:border-[#1E3A8A]'
-              }`}
-            >
-              <div className="flex w-full items-center justify-between">
-                <Smartphone className="h-5 w-5 text-[#1E3A8A]" />
-                {paymentMethod === 'upi' && <CheckCircle2 className="h-4 w-4 text-[#1E3A8A]" />}
-              </div>
-              <span className="title-4 mt-2 text-slate-900">UPI Instant Pay</span>
-              <span className="caption-4 text-slate-600">Simulated Gateway</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setPaymentMethod('counter')}
-              className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
-                paymentMethod === 'counter'
-                  ? 'border-[#1E3A8A] bg-[#DBEAFE]/60 shadow-[2px_2px_0px_#1E3A8A]'
-                  : 'border-[#1E3A8A]/25 bg-white hover:border-[#1E3A8A]'
-              }`}
-            >
-              <div className="flex w-full items-center justify-between">
-                <Wallet className="h-5 w-5 text-[#FC8019]" />
-                {paymentMethod === 'counter' && <CheckCircle2 className="h-4 w-4 text-[#1E3A8A]" />}
-              </div>
-              <span className="title-4 mt-2 text-slate-900">Pay at Counter</span>
-              <span className="caption-4 text-slate-600">Cash or UPI on pickup</span>
-            </button>
-          </div>
-
-          {paymentMethod === 'upi' && (
-            <div className="animate-reveal-down space-y-3 rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] p-3.5">
-              <div className="flex flex-wrap gap-2">
-                {UPI_APPS.map(app => (
-                  <button
-                    key={app.id}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setSelectedUpiApp(app.id)}
-                    className={`rounded-full border px-3 py-1.5 caption-3 transition-colors ${
-                      selectedUpiApp === app.id
-                        ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
-                        : 'border-[#1E3A8A]/30 bg-white text-[#1E3A8A]'
-                    }`}
-                  >
-                    {app.label}
-                  </button>
-                ))}
-              </div>
-              <div>
-                <label htmlFor="upi-vpa" className="caption-4 block text-slate-600 mb-1">
-                  UPI ID (Mock Sandbox)
-                </label>
-                <input
-                  id="upi-vpa"
-                  type="text"
-                  disabled={busy}
-                  value={upiId}
-                  onChange={e => setUpiId(e.target.value)}
-                  className="w-full rounded-lg border border-[#1E3A8A]/30 bg-white px-3 py-2 body-6 text-slate-900 focus:border-[#1E3A8A] focus:outline-none"
-                />
-              </div>
+        {/* Quantity Selector (locked once Razorpay order exists) */}
+        {!pendingOrder && (
+          <div className="mt-4 flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-white px-4 py-3">
+            <div>
+              <div className="title-4 text-slate-900">Portions</div>
+              <div className="caption-4 text-slate-500">15 min counter pickup window after UPI payment</div>
             </div>
-          )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy || safeQty <= 1}
+                onClick={() => setQuantity(q => Math.max(1, q - 1))}
+                aria-label="Decrease quantity"
+                className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#1E3A8A] bg-[#F4FAF8] text-[#1E3A8A] disabled:opacity-40"
+              >
+                <Minus className="h-4 w-4" />
+              </button>
+              <span className="w-8 text-center title-2 text-[#1E3A8A] tabular-nums">{safeQty}</span>
+              <button
+                type="button"
+                disabled={busy || safeQty >= maxOrderable}
+                onClick={() => setQuantity(q => Math.min(maxOrderable, q + 1))}
+                aria-label="Increase quantity"
+                className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#1E3A8A] bg-[#F4FAF8] text-[#1E3A8A] disabled:opacity-40"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Razorpay UPI Details */}
+        <div className="mt-4 space-y-3 rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] p-3.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Smartphone className="h-4 w-4 text-[#1E3A8A]" />
+              <span className="title-4 text-slate-900">
+                {pendingOrder ? `Order ${pendingOrder.razorpay_order_id}` : 'Pay via UPI Intent (Razorpay)'}
+              </span>
+            </div>
+            <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+          </div>
+          <p className="caption-4 text-slate-600">
+            5-minute stock lock while paying. Instant refund if kitchen stock runs out at confirmation.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {UPI_APPS.map(app => (
+              <button
+                key={app.id}
+                type="button"
+                disabled={busy}
+                onClick={() => setSelectedUpiApp(app.id)}
+                className={`rounded-full border px-3 py-1.5 caption-3 transition-colors ${
+                  selectedUpiApp === app.id
+                    ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white'
+                    : 'border-[#1E3A8A]/30 bg-white text-[#1E3A8A]'
+                }`}
+              >
+                {app.label}
+              </button>
+            ))}
+          </div>
+          <div>
+            <label htmlFor="upi-vpa" className="caption-4 block text-slate-600 mb-1">
+              UPI VPA ID
+            </label>
+            <input
+              id="upi-vpa"
+              type="text"
+              disabled={busy}
+              value={upiId}
+              onChange={e => setUpiId(e.target.value)}
+              className="w-full rounded-lg border border-[#1E3A8A]/30 bg-white px-3 py-2 body-6 text-slate-900 focus:border-[#1E3A8A] focus:outline-none"
+            />
+          </div>
         </div>
 
         {/* Bill Summary */}
         <div className="mt-4 space-y-1.5 rounded-xl border border-[#1E3A8A]/20 bg-white p-4 caption-1">
           <div className="flex justify-between text-slate-600">
-            <span>Meal subtotal ({quantity} × ₹{unitPrice})</span>
+            <span>Meal subtotal ({safeQty} × ₹{unitPrice})</span>
             <span>₹{totalPayable}</span>
           </div>
           <div className="flex justify-between text-slate-600">
@@ -265,40 +324,51 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           </div>
           <hr className="my-2 border-slate-200" />
           <div className="flex justify-between title-2 text-[#1E3A8A]">
-            <span>{paymentMethod === 'upi' ? 'Pay Now' : 'Pay at Counter'}</span>
+            <span>Total UPI Payable</span>
             <span>₹{totalPayable}</span>
           </div>
         </div>
 
         {/* Proceed CTA */}
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleProceed()}
-          className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
-        >
-          {authorizing ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span>Authorizing UPI Hold...</span>
-            </>
-          ) : isSubmitting ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span>Generating Pickup PIN...</span>
-            </>
-          ) : paymentMethod === 'upi' ? (
-            <>
-              <ShieldCheck className="h-4 w-4" />
-              <span>Pay ₹{totalPayable} via UPI &amp; Lock Hold</span>
-            </>
-          ) : (
-            <>
-              <Clock className="h-4 w-4" />
-              <span>Lock Hold · Pay ₹{totalPayable} at Counter</span>
-            </>
-          )}
-        </button>
+        {!pendingOrder ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleStartCheckout()}
+            className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
+          >
+            {authorizing ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Locking Portions & Creating Order...</span>
+              </>
+            ) : (
+              <>
+                <ShieldCheck className="h-4 w-4" />
+                <span>Pay ₹{totalPayable} via Razorpay UPI</span>
+              </>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleConfirmSandboxUpi()}
+            className="mt-5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-emerald-700 px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
+          >
+            {authorizing ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Verifying HMAC Signature...</span>
+              </>
+            ) : (
+              <>
+                <ShieldCheck className="h-4 w-4" />
+                <span>Complete Razorpay UPI Payment (₹{totalPayable})</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
     </div>
   )

@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
-import { api, type FlashDeal } from '../lib/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, type FlashDeal, type Reservation } from '../lib/api'
 import { API_BASE } from '../lib/constants'
 import { useSSE, type SSEConnectionStatus, type SSEEvent } from './useSSE'
 
 export interface UseDealsOptions {
-  studentId?: number
+  studentId?: number | null
+  enabled?: boolean
   autoFilterExpired?: boolean
+  onBreakBell?: (deals: FlashDeal[]) => void
+  onReservationUpdate?: (reservation: Reservation) => void
+  onReconnectSync?: () => void
 }
 
 export interface UseDealsReturn {
@@ -18,17 +22,34 @@ export interface UseDealsReturn {
 
 /**
  * Custom React hook that loads active deals on mount and subscribes to
- * real-time SSE updates for new deals and break bell broadcasts.
+ * a single authenticated SSE stream for deals, break bells, and reservation updates.
  */
 export function useDeals(options: UseDealsOptions = {}): UseDealsReturn {
-  const { studentId = 1, autoFilterExpired = true } = options
+  const {
+    studentId = null,
+    enabled = true,
+    autoFilterExpired = true,
+    onBreakBell,
+    onReservationUpdate,
+    onReconnectSync,
+  } = options
 
   const [deals, setDeals] = useState<FlashDeal[]>([])
-  const [loading, setLoading] = useState<boolean>(true)
+  const [loading, setLoading] = useState<boolean>(enabled)
   const [error, setError] = useState<string | null>(null)
 
-  // 1. Initial REST fetch
+  const onBreakBellRef = useRef(onBreakBell)
+  const onReservationUpdateRef = useRef(onReservationUpdate)
+  const onReconnectSyncRef = useRef(onReconnectSync)
+
+  useEffect(() => {
+    onBreakBellRef.current = onBreakBell
+    onReservationUpdateRef.current = onReservationUpdate
+    onReconnectSyncRef.current = onReconnectSync
+  }, [onBreakBell, onReservationUpdate, onReconnectSync])
+
   const fetchDeals = useCallback(async () => {
+    if (!enabled) return
     try {
       setLoading(true)
       setError(null)
@@ -40,14 +61,22 @@ export function useDeals(options: UseDealsOptions = {}): UseDealsReturn {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [enabled])
 
   useEffect(() => {
-    fetchDeals()
-  }, [fetchDeals])
+    if (!enabled) return
+    const timer = setTimeout(() => {
+      void fetchDeals()
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [enabled, fetchDeals])
 
-  // 2. Real-time updates via SSE
-  const sseUrl = `${API_BASE}/sse/student/${studentId}`
+  const sseUrl = enabled && studentId ? `${API_BASE}/sse/student` : null
+
+  const handleSSEOpen = useCallback(() => {
+    void fetchDeals()
+    onReconnectSyncRef.current?.()
+  }, [fetchDeals])
 
   const handleSSEMessage = useCallback((event: SSEEvent) => {
     if (event.type === 'new_deal') {
@@ -66,26 +95,30 @@ export function useDeals(options: UseDealsOptions = {}): UseDealsReturn {
         const brandNew = incomingDeals.filter((d) => !existingIds.has(d.id))
         return [...brandNew, ...prev]
       })
+      onBreakBellRef.current?.(incomingDeals)
+    } else if (event.type === 'reservation_update') {
+      onReservationUpdateRef.current?.(event.reservation)
     }
   }, [])
 
   const { status: connectionStatus } = useSSE<SSEEvent>(sseUrl, {
+    enabled: Boolean(enabled && studentId),
+    onOpen: handleSSEOpen,
     onMessage: handleSSEMessage,
   })
 
-  // 3. Local timer to remove expired deals without full refetch
   useEffect(() => {
-    if (!autoFilterExpired) return
+    if (!autoFilterExpired || !enabled) return
 
     const interval = setInterval(() => {
-      const now = new Date().getTime()
+      const now = Date.now()
       setDeals((prev) =>
         prev.filter((d) => new Date(d.deal_window_end).getTime() > now),
       )
     }, 5000)
 
     return () => clearInterval(interval)
-  }, [autoFilterExpired])
+  }, [autoFilterExpired, enabled])
 
   return {
     deals,
