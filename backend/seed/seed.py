@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, time, timedelta
+from datetime import time, timedelta
 import json
 from pathlib import Path
 import yaml
@@ -17,6 +17,8 @@ from app.models import (
     Student,
     SurplusEvent,
 )
+from app.services.auth_service import hash_secret
+from app.utils.time import utc_now
 
 SEED_DIR = Path(__file__).resolve().parent
 
@@ -31,12 +33,15 @@ async def seed_all(db: AsyncSession) -> dict[str, int]:
     with open(SEED_DIR / "restaurants.json", "r", encoding="utf-8") as f:
         restaurants_data = json.load(f)
 
+    dev_passcode_hash = hash_secret("123456")
     r_count = 0
     for r in restaurants_data:
         existing = await db.get(Restaurant, r["id"])
         if not existing:
-            db.add(Restaurant(**r))
+            db.add(Restaurant(**r, partner_passcode_hash=dev_passcode_hash))
             r_count += 1
+        elif not existing.partner_passcode_hash:
+            existing.partner_passcode_hash = dev_passcode_hash
     await db.commit()
 
     # 2. Menu Items
@@ -84,7 +89,7 @@ async def seed_all(db: AsyncSession) -> dict[str, int]:
 
     # 5. Inventory Snapshots & Demo Scenarios
     scenarios_path = SEED_DIR / "demo_scenarios.yaml"
-    now = datetime.now()
+    now = utc_now()
     if scenarios_path.exists():
         with open(scenarios_path, "r", encoding="utf-8") as f:
             scenarios_data = yaml.safe_load(f).get("scenarios", {})
@@ -118,7 +123,7 @@ async def seed_all(db: AsyncSession) -> dict[str, int]:
                     SurplusEvent.status == "active",
                 )
             )
-            existing_event = res_event.scalar_one_or_none()
+            existing_event = res_event.scalars().first()
             if not existing_event:
                 window_min = s_val.get("window_minutes", 45)
                 event = SurplusEvent(
@@ -139,6 +144,8 @@ async def seed_all(db: AsyncSession) -> dict[str, int]:
                     gemini_reasoning_snippet=reasoning,
                     deal_window_start=now,
                     deal_window_end=now + timedelta(minutes=window_min),
+                    portions_total=qty,
+                    portions_remaining=qty,
                 )
                 db.add(deal)
 

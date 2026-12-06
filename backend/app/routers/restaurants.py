@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -15,7 +15,8 @@ from app.models import (
     Restaurant,
     SurplusEvent,
 )
-from app.routers.reservations import format_reservation_out
+from app.routers.auth import get_current_partner
+from app.routers.reservations import format_partner_reservation_out
 from app.schemas import (
     DashboardOut,
     FlashDealOut,
@@ -23,8 +24,10 @@ from app.schemas import (
     RestaurantOut,
     SurplusPublishIn,
 )
-from app.services.gemini_client import recommend_discount_for_event
+from app.services.expiry_worker import sweep_expired_holds
+from app.services.gemini_client import recommend_discount_for_event_async
 from app.services.sse_dispatcher import dispatcher
+from app.utils.time import ensure_utc, utc_now
 
 router = APIRouter()
 
@@ -66,16 +69,20 @@ async def get_restaurant_menu(id: int, db: AsyncSession = Depends(get_db)) -> Li
 async def publish_surplus_deal(
     id: int,
     payload: SurplusPublishIn,
+    partner: Restaurant = Depends(get_current_partner),
     db: AsyncSession = Depends(get_db),
 ) -> FlashDealOut:
     """
-    Allows a partner kitchen to publish live surplus inventory directly from /partner.
-    Calls Gemini Flash (with deterministic fallback) unless discount_pct is overridden,
-    persists the FlashDeal, and broadcasts new_deal over SSE to all students.
+    Allows an authenticated partner kitchen to publish live surplus inventory from /partner.
+    Uses non-blocking Gemini Flash pricing (with deterministic fallback), persists portions,
+    and broadcasts new_deal over SSE to students.
     """
-    restaurant = await db.get(Restaurant, id)
-    if not restaurant:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant not found")
+    if partner.id != id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot publish surplus deals for another kitchen outlet",
+        )
+    restaurant = partner
 
     item = await db.get(MenuItem, payload.item_id)
     if not item or item.restaurant_id != id:
@@ -84,7 +91,7 @@ async def publish_surplus_deal(
             detail="Menu item not found for this restaurant",
         )
 
-    now = datetime.now()
+    now = utc_now()
     expires_at = now + timedelta(minutes=payload.window_minutes)
 
     snap = InventorySnapshot(
@@ -98,7 +105,7 @@ async def publish_surplus_deal(
     db.add(snap)
     await db.flush()
 
-    ai_reco = recommend_discount_for_event(
+    ai_reco = await recommend_discount_for_event_async(
         restaurant_name=restaurant.name,
         cuisine=restaurant.cuisine_type,
         item_name=item.name,
@@ -128,6 +135,8 @@ async def publish_surplus_deal(
         gemini_reasoning_snippet=reasoning,
         deal_window_start=now,
         deal_window_end=expires_at,
+        portions_total=payload.quantity,
+        portions_remaining=payload.quantity,
     )
     db.add(deal)
     await db.commit()
@@ -139,8 +148,10 @@ async def publish_surplus_deal(
         discount_pct=deal.discount_pct,
         ai_recommended_discount=deal.ai_recommended_discount,
         gemini_reasoning_snippet=deal.gemini_reasoning_snippet,
-        deal_window_start=deal.deal_window_start,
-        deal_window_end=deal.deal_window_end,
+        deal_window_start=ensure_utc(deal.deal_window_start),
+        deal_window_end=ensure_utc(deal.deal_window_end),
+        portions_total=deal.portions_total,
+        portions_remaining=deal.portions_remaining,
         restaurant=RestaurantOut.model_validate(restaurant),
         item=MenuItemOut.model_validate(item),
     )
@@ -154,14 +165,21 @@ async def publish_surplus_deal(
 
 
 @router.get("/{id}/dashboard", response_model=DashboardOut)
-async def get_restaurant_dashboard(id: int, db: AsyncSession = Depends(get_db)) -> DashboardOut:
-    """Returns the one-screen operational dashboard for a restaurant partner."""
-    now = datetime.now()
+async def get_restaurant_dashboard(
+    id: int,
+    partner: Restaurant = Depends(get_current_partner),
+    db: AsyncSession = Depends(get_db),
+) -> DashboardOut:
+    """Returns the one-screen operational dashboard for an authenticated restaurant partner."""
+    if partner.id != id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot access another kitchen's dashboard",
+        )
 
-    res_rest = await db.execute(select(Restaurant).where(Restaurant.id == id))
-    restaurant = res_rest.scalar_one_or_none()
-    if not restaurant:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant not found")
+    await sweep_expired_holds(db)
+    now = utc_now()
+    restaurant = partner
 
     stmt_deals = (
         select(FlashDeal)
@@ -193,8 +211,10 @@ async def get_restaurant_dashboard(id: int, db: AsyncSession = Depends(get_db)) 
                 discount_pct=d.discount_pct,
                 ai_recommended_discount=d.ai_recommended_discount,
                 gemini_reasoning_snippet=d.gemini_reasoning_snippet,
-                deal_window_start=d.deal_window_start,
-                deal_window_end=d.deal_window_end,
+                deal_window_start=ensure_utc(d.deal_window_start),
+                deal_window_end=ensure_utc(d.deal_window_end),
+                portions_total=d.portions_total,
+                portions_remaining=d.portions_remaining,
                 restaurant=rest_out,
                 item=item_out,
             )
@@ -213,7 +233,7 @@ async def get_restaurant_dashboard(id: int, db: AsyncSession = Depends(get_db)) 
     )
     res_pending = await db.execute(stmt_pending)
     pending_reservations = [
-        format_reservation_out(r) for r in res_pending.scalars().all()
+        format_partner_reservation_out(r) for r in res_pending.scalars().all()
     ]
 
     stmt_confirmed = (
@@ -229,7 +249,7 @@ async def get_restaurant_dashboard(id: int, db: AsyncSession = Depends(get_db)) 
     )
     res_confirmed = await db.execute(stmt_confirmed)
     confirmed_reservations = [
-        format_reservation_out(r) for r in res_confirmed.scalars().all()
+        format_partner_reservation_out(r) for r in res_confirmed.scalars().all()
     ]
 
     return DashboardOut(
