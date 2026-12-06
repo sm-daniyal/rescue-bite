@@ -14,14 +14,21 @@ import {
   Bell,
   CheckCircle2,
   ExternalLink,
+  KeyRound,
   Play,
   Radio,
   RefreshCw,
   Server,
+  Sparkles,
   Utensils,
   XCircle,
 } from 'lucide-react'
-import { api, type FlashDeal } from '../lib/api'
+import {
+  api,
+  type FlashDeal,
+  type SwiggyMcpStatusOut,
+  type SwiggyMcpSyncOut,
+} from '../lib/api'
 import { API_BASE } from '../lib/constants'
 import { useSSE, type SSEEvent } from '../hooks/useSSE'
 import { BrandLogo } from '../components/BrandLogo'
@@ -144,6 +151,14 @@ export function DemoConsole() {
   const [triggerError, setTriggerError] = useState<string | null>(null)
   const [logs, setLogs] = useState<TelemetryEntry[]>([])
 
+  const [mcpStatus, setMcpStatus] = useState<SwiggyMcpStatusOut | null>(null)
+  const [mcpServer, setMcpServer] = useState<'food' | 'dineout'>('food')
+  const [mcpQuery, setMcpQuery] = useState('Shivamogga JNNCE')
+  const [mcpToken, setMcpToken] = useState('')
+  const [mcpSyncing, setMcpSyncing] = useState(false)
+  const [mcpResult, setMcpResult] = useState<SwiggyMcpSyncOut | null>(null)
+  const [mcpError, setMcpError] = useState<string | null>(null)
+
   const triggerStartMsRef = useRef<number | null>(null)
   const logSeqRef = useRef<number>(1)
 
@@ -166,15 +181,19 @@ export function DemoConsole() {
     try {
       setLoadingSnapshot(true)
       setHealthError(null)
-      const [healthRes, dealsRes] = await Promise.all([
+      const [healthRes, dealsRes, mcpRes] = await Promise.all([
         fetch(`${API_BASE}/`).then(async r => {
           if (!r.ok) throw new Error(`Health check HTTP ${r.status}`)
           return (await r.json()) as { status: string; env: string }
         }),
         api.getDeals(),
+        api.getSwiggyMcpStatus().catch(() => null),
       ])
       setHealth(healthRes)
       setActiveDeals(dealsRes)
+      if (mcpRes) {
+        setMcpStatus(mcpRes)
+      }
     } catch (err: unknown) {
       setHealth(null)
       setHealthError(err instanceof Error ? err.message : 'Unable to reach backend API')
@@ -184,10 +203,13 @@ export function DemoConsole() {
   }, [])
 
   useEffect(() => {
-    void refreshSnapshot()
+    const timer = setTimeout(() => {
+      void refreshSnapshot()
+    }, 0)
+    return () => clearTimeout(timer)
   }, [refreshSnapshot])
 
-  const { status: sseStatus, reconnect } = useSSE<SSEEvent>(`${API_BASE}/sse/student/1`, {
+  const { status: sseStatus, reconnect } = useSSE<SSEEvent>(`${API_BASE}/sse/student`, {
     onMessage: event => {
       const nowMs = performance.now()
       const latency =
@@ -239,6 +261,35 @@ export function DemoConsole() {
       setTriggerError(err instanceof Error ? err.message : 'Failed to trigger scenario')
     } finally {
       setTriggeringKey(null)
+    }
+  }
+
+  const handleSwiggyMcpSync = async () => {
+    try {
+      setMcpSyncing(true)
+      setMcpError(null)
+      triggerStartMsRef.current = performance.now()
+      const res = await api.syncSwiggyMcp(
+        {
+          query: mcpQuery.trim() || 'Shivamogga JNNCE',
+          server: mcpServer,
+          limit: 3,
+        },
+        mcpToken || undefined,
+      )
+      setMcpResult(res)
+      appendLog(
+        `swiggy_mcp_${res.server_used}`,
+        `Synced ${res.synced_count} deals via ${res.endpoint} (${res.mode})`,
+        null,
+      )
+      const updatedDeals = await api.getDeals()
+      setActiveDeals(updatedDeals)
+    } catch (err: unknown) {
+      triggerStartMsRef.current = null
+      setMcpError(err instanceof Error ? err.message : 'Swiggy MCP sync failed')
+    } finally {
+      setMcpSyncing(false)
     }
   }
 
@@ -494,7 +545,7 @@ export function DemoConsole() {
               </h2>
               <span className="flex items-center gap-1.5 caption-4 text-slate-600">
                 <Radio className="h-3.5 w-3.5 text-emerald-600" />
-                /sse/student/1
+                /sse/student
               </span>
             </div>
 
@@ -528,6 +579,123 @@ export function DemoConsole() {
               </div>
             )}
           </div>
+        </section>
+
+        {/* Swiggy MCP Bridge (mcp.swiggy.com) */}
+        <section className="rounded-2xl border border-[#1E3A8A] bg-white p-6 shadow-[3px_3px_0px_#1E3A8A]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2.5 title-2 text-[#1E3A8A]">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#1E3A8A] bg-orange-50 text-[#FC8019]">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                Swiggy MCP Catalog Bridge (mcp.swiggy.com)
+              </h2>
+              <p className="caption-2 mt-1 text-slate-600">
+                Pulls nearby campus restaurant menus from Swiggy Food or Dineout MCP endpoints (OAuth 2.1 Bearer or cached campus snapshot) and broadcasts live Flash Deals over SSE.
+              </p>
+            </div>
+
+            <span
+              className={`rounded-full border px-3 py-1 caption-3 uppercase ${
+                mcpStatus?.mode === 'live_oauth'
+                  ? 'border-emerald-700 bg-emerald-50 text-emerald-800'
+                  : 'border-[#1E3A8A]/40 bg-[#DBEAFE] text-[#1E3A8A]'
+              }`}
+            >
+              {mcpStatus?.mode === 'live_oauth' ? 'Live OAuth Token' : 'Cached Campus Snapshot'}
+            </span>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-4">
+            <div>
+              <label htmlFor="mcp-server" className="mb-1 block caption-3 uppercase text-slate-600">
+                MCP Server
+              </label>
+              <select
+                id="mcp-server"
+                value={mcpServer}
+                onChange={e => setMcpServer(e.target.value as 'food' | 'dineout')}
+                className="w-full min-h-[44px] rounded-xl border border-[#1E3A8A]/30 bg-[#F4FAF8] px-3 py-2 body-6 text-slate-900 focus:outline-none"
+              >
+                <option value="food">Swiggy Food (mcp.swiggy.com/food)</option>
+                <option value="dineout">Swiggy Dineout (mcp.swiggy.com/dineout)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="mcp-query" className="mb-1 block caption-3 uppercase text-slate-600">
+                Campus Location Query
+              </label>
+              <input
+                id="mcp-query"
+                type="text"
+                value={mcpQuery}
+                onChange={e => setMcpQuery(e.target.value)}
+                placeholder="Shivamogga JNNCE"
+                className="w-full min-h-[44px] rounded-xl border border-[#1E3A8A]/30 bg-[#F4FAF8] px-3 py-2 body-6 text-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="mcp-token" className="mb-1 flex items-center gap-1 caption-3 uppercase text-slate-600">
+                <KeyRound className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                OAuth Bearer Token (Optional)
+              </label>
+              <input
+                id="mcp-token"
+                type="password"
+                value={mcpToken}
+                onChange={e => setMcpToken(e.target.value)}
+                placeholder="Session-only, never stored"
+                className="w-full min-h-[44px] rounded-xl border border-[#1E3A8A]/30 bg-[#F4FAF8] px-3 py-2 body-6 text-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="button"
+                disabled={mcpSyncing}
+                onClick={() => void handleSwiggyMcpSync()}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2 button-sm text-white shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${mcpSyncing ? 'animate-spin' : ''}`} />
+                <span>{mcpSyncing ? 'Syncing MCP...' : 'Sync Swiggy MCP'}</span>
+              </button>
+            </div>
+          </div>
+
+          {mcpError && (
+            <div className="mt-3 rounded-xl border border-rose-700 bg-rose-50 px-3.5 py-2.5 body-6 text-rose-900">
+              {mcpError}
+            </div>
+          )}
+
+          {mcpResult && (
+            <div className="mt-4 space-y-2 rounded-xl border border-emerald-700 bg-emerald-50 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="title-4 text-emerald-900">
+                  Synced {mcpResult.synced_count} deals from {mcpResult.endpoint} ({mcpResult.mode})
+                </span>
+                <span className="font-mono caption-4 text-emerald-800">
+                  Tools: {mcpResult.tool_calls.join(' -> ')}
+                </span>
+              </div>
+              {mcpResult.fallback_reason && (
+                <p className="caption-2 text-slate-700">{mcpResult.fallback_reason}</p>
+              )}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 pt-1">
+                {mcpResult.deals.map(d => (
+                  <div key={d.deal_id} className="rounded-lg border border-emerald-700/30 bg-white px-3 py-2">
+                    <div className="caption-3 text-slate-900">{d.item_name}</div>
+                    <div className="caption-4 text-slate-600">
+                      {d.restaurant_name} · {d.discount_pct}% OFF ({d.portions_remaining} left)
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       </main>
     </div>

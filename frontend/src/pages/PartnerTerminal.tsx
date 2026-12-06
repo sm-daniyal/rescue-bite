@@ -24,28 +24,20 @@ import {
   TrendingUp,
   Plus,
   KeyRound,
+  LogOut,
+  Lock,
 } from 'lucide-react'
 import {
   api,
   type DashboardData,
   type MenuItem,
+  type PartnerSessionOut,
   type Reservation,
   type Restaurant,
 } from '../lib/api'
 import { API_BASE } from '../lib/constants'
 import { useSSE } from '../hooks/useSSE'
 import { BrandLogo } from '../components/BrandLogo'
-
-const FALLBACK_RESTAURANTS: Restaurant[] = [
-  { id: 1, name: 'Hotel Samrat Ashok',       lat: 13.930, lng: 75.569, cuisine_type: 'South Indian', avg_prep_time_min: 10, reliability_score: 0.96 },
-  { id: 2, name: 'Sri Venkateshwara Grand',   lat: 13.932, lng: 75.571, cuisine_type: 'South Indian', avg_prep_time_min: 12, reliability_score: 0.94 },
-  { id: 3, name: 'Meenakshi Bhavan Darshini', lat: 13.928, lng: 75.566, cuisine_type: 'Darshini',     avg_prep_time_min: 8,  reliability_score: 0.97 },
-  { id: 4, name: 'Hotel Jewel Rock',          lat: 13.935, lng: 75.574, cuisine_type: 'North Indian', avg_prep_time_min: 15, reliability_score: 0.92 },
-  { id: 5, name: 'Biryani Paradise',          lat: 13.931, lng: 75.570, cuisine_type: 'North Indian', avg_prep_time_min: 10, reliability_score: 0.95 },
-  { id: 6, name: 'Udupi Sri Krishna Sagar',   lat: 13.927, lng: 75.565, cuisine_type: 'South Indian', avg_prep_time_min: 10, reliability_score: 0.96 },
-  { id: 7, name: 'Sri Guru Darshini',         lat: 13.929, lng: 75.567, cuisine_type: 'Darshini',     avg_prep_time_min: 8,  reliability_score: 0.95 },
-  { id: 8, name: 'Malnad Kitchen',            lat: 13.933, lng: 75.572, cuisine_type: 'South Indian', avg_prep_time_min: 12, reliability_score: 0.93 },
-]
 
 const REJECT_REASONS: { value: string; label: string }[] = [
   { value: 'item_unavailable',  label: 'Item sold out at counter'  },
@@ -101,15 +93,22 @@ function MetricCard({
 }
 
 export function PartnerTerminal() {
-  const [restaurants, setRestaurants]   = useState<Restaurant[]>(FALLBACK_RESTAURANTS)
-  const [restaurantId, setRestaurantId] = useState(5)
+  const [partnerSession, setPartnerSession] = useState<PartnerSessionOut | null>(null)
+  const [authChecked, setAuthChecked] = useState(false)
+  const [restaurants, setRestaurants]   = useState<Restaurant[]>([])
+  const [loginRestId, setLoginRestId]   = useState<number>(5)
+  const [passcode, setPasscode]         = useState('')
+  const [loginError, setLoginError]     = useState<string | null>(null)
+  const [loggingIn, setLoggingIn]       = useState(false)
+
   const [data, setData]                 = useState<DashboardData | null>(null)
   const [menu, setMenu]                 = useState<MenuItem[]>([])
-  const [loading, setLoading]           = useState(true)
+  const [loading, setLoading]           = useState(false)
   const [fetchError, setFetchError]     = useState<string | null>(null)
   const [actionId, setActionId]         = useState<number | null>(null)
   const [rejectId, setRejectId]         = useState<number | null>(null)
   const [rejectReason, setRejectReason] = useState('item_unavailable')
+  const [pinInputs, setPinInputs]       = useState<Record<number, string>>({})
   const [flash, setFlash]               = useState<{ text: string; ok: boolean } | null>(null)
 
   // Live Surplus Publisher state
@@ -127,14 +126,36 @@ export function PartnerTerminal() {
   }
 
   useEffect(() => {
-    api.getRestaurants()
-      .then(list => {
-        if (list.length > 0) {
+    let active = true
+    const timer = setTimeout(() => {
+      void api.getRestaurants()
+        .then(list => {
+          if (!active) return
           setRestaurants(list)
-        }
-      })
-      .catch(() => {})
+          if (list.length > 0) {
+            setLoginRestId(prev => (list.some(r => r.id === prev) ? prev : list[0].id))
+          }
+        })
+        .catch(() => {})
+
+      void api.getPartnerMe()
+        .then(session => {
+          if (active) setPartnerSession(session)
+        })
+        .catch(() => {
+          if (active) setPartnerSession(null)
+        })
+        .finally(() => {
+          if (active) setAuthChecked(true)
+        })
+    }, 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
   }, [])
+
+  const restaurantId = partnerSession?.restaurant_id ?? null
 
   const load = useCallback(async (id: number) => {
     try {
@@ -157,10 +178,20 @@ export function PartnerTerminal() {
   }, [])
 
   useEffect(() => {
-    load(restaurantId)
+    if (!restaurantId) return
+    const timer = setTimeout(() => {
+      void load(restaurantId)
+    }, 0)
+    return () => clearTimeout(timer)
   }, [restaurantId, load])
 
-  const { status: sseStatus } = useSSE(`${API_BASE}/sse/restaurant/${restaurantId}`, {
+  const { status: sseStatus } = useSSE(`${API_BASE}/sse/restaurant`, {
+    enabled: Boolean(restaurantId),
+    onOpen: () => {
+      if (restaurantId) {
+        void load(restaurantId)
+      }
+    },
     onMessage: event => {
       if (event.type === 'new_reservation' && 'reservation' in event) {
         const r = event.reservation as Reservation
@@ -172,7 +203,7 @@ export function PartnerTerminal() {
               }
             : prev,
         )
-        notify(`New hold #RB ${r.id}${r.item_name ? ` (${r.item_name})` : ''} arrived`)
+        notify(`New paid order #RB ${r.id}${r.item_name ? ` (${r.item_name})` : ''} arrived`)
       } else if (event.type === 'reservation_update' && 'reservation' in event) {
         const r = event.reservation as Reservation
         setData(prev => {
@@ -190,9 +221,34 @@ export function PartnerTerminal() {
     },
   })
 
+  const handlePartnerLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      setLoggingIn(true)
+      setLoginError(null)
+      const session = await api.partnerLogin(loginRestId, passcode.trim())
+      setPartnerSession(session)
+      setPasscode('')
+    } catch (err: unknown) {
+      setLoginError(err instanceof Error ? err.message : 'Invalid outlet passcode')
+    } finally {
+      setLoggingIn(false)
+    }
+  }
+
+  const handlePartnerLogout = async () => {
+    try {
+      await api.logout()
+    } catch {
+      // Ignore network errors during logout cleanup
+    }
+    setPartnerSession(null)
+    setData(null)
+  }
+
   const handlePublishSurplus = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedItemId) return
+    if (!selectedItemId || !restaurantId) return
     try {
       setPublishing(true)
       const created = await api.publishSurplus(restaurantId, {
@@ -256,18 +312,103 @@ export function PartnerTerminal() {
   }
 
   const handleComplete = async (id: number) => {
+    const submittedPin = (pinInputs[id] ?? '').trim()
+    if (submittedPin.length !== 4) {
+      notify('Enter the student’s 4-digit pickup PIN to complete handoff.', false)
+      return
+    }
     try {
       setActionId(id)
-      await api.completeReservation(id)
+      await api.completeReservation(id, submittedPin)
       setData(prev =>
         prev ? { ...prev, confirmed_reservations: prev.confirmed_reservations.filter(r => r.id !== id) } : prev,
       )
-      notify(`Hold #RB ${id} marked complete`)
+      setPinInputs(prev => {
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      notify(`Order #RB ${id} PIN verified and completed`)
     } catch (e: unknown) {
-      notify(e instanceof Error ? e.message : 'Complete failed', false)
+      notify(e instanceof Error ? e.message : 'PIN verification failed', false)
     } finally {
       setActionId(null)
     }
+  }
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-[#F4FAF8] flex items-center justify-center p-6 font-sans">
+        <div className="rounded-2xl border border-[#1E3A8A] bg-white px-6 py-4 shadow-[3px_3px_0px_#1E3A8A] body-4 text-[#1E3A8A]">
+          Verifying partner session...
+        </div>
+      </div>
+    )
+  }
+
+  if (!partnerSession || !restaurantId) {
+    return (
+      <div className="min-h-screen bg-[#F4FAF8] px-4 py-10 flex items-center justify-center font-sans">
+        <div className="animate-pop-in w-full max-w-md rounded-2xl border border-[#1E3A8A] bg-white p-6 sm:p-8 shadow-[4px_4px_0px_#1E3A8A]">
+          <BrandLogo subtitle="Partner POS Sign In" />
+          <h1 className="heading-4 mt-6 text-[#1E3A8A]">Kitchen Outlet Terminal</h1>
+          <p className="body-6 mt-2 text-slate-600">
+            Select your partner outlet and enter your 6-digit kitchen passcode to publish surplus and verify student pickup PINs.
+          </p>
+
+          {loginError && (
+            <div className="mt-4 rounded-xl border border-rose-700 bg-rose-50 px-3.5 py-2.5 caption-1 text-rose-900">
+              {loginError}
+            </div>
+          )}
+
+          <form onSubmit={e => void handlePartnerLogin(e)} className="mt-5 space-y-4">
+            <div>
+              <label htmlFor="partner-outlet" className="caption-3 block text-[#1E3A8A] mb-1">
+                Kitchen Outlet
+              </label>
+              <select
+                id="partner-outlet"
+                value={loginRestId}
+                onChange={e => setLoginRestId(Number(e.target.value))}
+                className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              >
+                {restaurants.map(r => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} · {r.cuisine_type}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="partner-passcode" className="caption-3 block text-[#1E3A8A] mb-1">
+                Outlet Passcode
+              </label>
+              <input
+                id="partner-passcode"
+                type="password"
+                inputMode="numeric"
+                required
+                value={passcode}
+                onChange={e => setPasscode(e.target.value)}
+                placeholder={import.meta.env.DEV ? 'Dev passcode: 123456' : 'Enter 6-digit passcode'}
+                className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loggingIn || restaurants.length === 0}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
+            >
+              <Lock className="h-4 w-4" />
+              <span>{loggingIn ? 'Signing In...' : 'Open Kitchen Dashboard'}</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    )
   }
 
   const restaurant = restaurants.find(r => r.id === restaurantId) ?? data?.restaurant
@@ -282,22 +423,14 @@ export function PartnerTerminal() {
           <div className="flex flex-wrap items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-3 py-1.5 shadow-[2px_2px_0px_#1E3A8A]">
             <StatusBadge status={sseStatus} />
 
-            <select
-              value={restaurantId}
-              onChange={e => setRestaurantId(Number(e.target.value))}
-              aria-label="Select partner restaurant"
-              className="min-h-[36px] rounded-full border border-[#1E3A8A]/25 bg-[#F4FAF8] px-3 py-1 body-5 text-[#1E3A8A] focus:border-[#1E3A8A] focus:outline-none"
-            >
-              {restaurants.map(r => (
-                <option key={r.id} value={r.id}>
-                  {r.name} · {r.cuisine_type}
-                </option>
-              ))}
-            </select>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#1E3A8A]/25 bg-[#F4FAF8] px-3 py-1 body-5 text-[#1E3A8A]">
+              <Store className="h-3.5 w-3.5 text-[#FC8019]" />
+              {partnerSession.restaurant_name}
+            </span>
 
             <button
               type="button"
-              onClick={() => load(restaurantId)}
+              onClick={() => void load(restaurantId)}
               className="flex h-9 w-9 items-center justify-center rounded-full border border-[#1E3A8A] bg-white text-[#1E3A8A] transition-colors hover:bg-[#DBEAFE]"
               title="Refresh dashboard"
             >
@@ -313,6 +446,14 @@ export function PartnerTerminal() {
             >
               <Plus className="h-4 w-4" />
               Post Surplus
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePartnerLogout()}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#1E3A8A] bg-white px-3.5 py-2 button-sm text-[#1E3A8A] hover:bg-slate-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
             </button>
             <Link
               to="/"
@@ -571,12 +712,10 @@ export function PartnerTerminal() {
                             <Clock className="h-3.5 w-3.5 text-[#FC8019]" />
                             Pickup by {new Date(res.pickup_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
-                          {res.pickup_code && (
-                            <span className="inline-flex items-center gap-1 font-semibold text-[#1E3A8A]">
-                              <KeyRound className="h-3.5 w-3.5" />
-                              PIN {res.pickup_code}
-                            </span>
-                          )}
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#1E3A8A]">
+                            <KeyRound className="h-3.5 w-3.5" />
+                            Customer holds 4-digit PIN
+                          </span>
                         </div>
                       </div>
 
@@ -671,25 +810,40 @@ export function PartnerTerminal() {
                           <span className="title-4 text-slate-900">
                             {r.item_name ?? `Hold #RB ${r.id}`} (×{r.quantity})
                           </span>
-                          {r.pickup_code && (
-                            <span className="rounded-md border border-[#1E3A8A] bg-white px-2 py-0.5 caption-3 text-[#1E3A8A] tabular-nums">
-                              PIN {r.pickup_code}
-                            </span>
-                          )}
+                          <span className="rounded-md border border-[#1E3A8A]/40 bg-white px-2 py-0.5 caption-4 text-[#1E3A8A]">
+                            Ask student for 4-digit PIN
+                          </span>
                         </div>
                         <span className="caption-2 text-slate-600">
-                          {r.student_name ?? `Student #${r.student_id}`} · {r.payment_status === 'paid' ? 'Paid UPI' : 'Collect Cash/UPI'}
+                          {r.student_name ?? `Student #${r.student_id}`} · {r.payment_status === 'paid' ? 'Paid UPI' : r.payment_status}
                           {r.total_price ? ` · ₹${r.total_price}` : ''}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        disabled={actionId === r.id}
-                        onClick={() => handleComplete(r.id)}
-                        className="min-h-[44px] rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-50"
-                      >
-                        Mark Picked Up
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={pinInputs[r.id] ?? ''}
+                          onChange={e =>
+                            setPinInputs(prev => ({
+                              ...prev,
+                              [r.id]: e.target.value.replace(/\D/g, '').slice(0, 4),
+                            }))
+                          }
+                          placeholder="4-digit PIN"
+                          aria-label={`Pickup PIN for order ${r.id}`}
+                          className="w-28 min-h-[44px] rounded-xl border border-[#1E3A8A] bg-white px-3 py-2 text-center body-5 font-semibold text-[#1E3A8A] tabular-nums placeholder-slate-400 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={actionId === r.id}
+                          onClick={() => void handleComplete(r.id)}
+                          className="min-h-[44px] rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2 button-sm text-[#1E3A8A] shadow-[2px_2px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-50"
+                        >
+                          Verify PIN &amp; Complete
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

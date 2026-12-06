@@ -7,7 +7,7 @@
  *
  * Zero emojis. Zero external brand mentions. Zero merchant/admin links.
  */
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Leaf,
   CheckCircle2,
@@ -30,11 +30,17 @@ import {
   UserCheck,
   LogOut,
   KeyRound,
+  Store,
 } from 'lucide-react'
 import { useDeals } from '../hooks/useDeals'
-import { useSSE } from '../hooks/useSSE'
-import { api, type FlashDeal, type PaymentMethod, type Reservation, type StudentProfile } from '../lib/api'
-import { API_BASE } from '../lib/constants'
+import {
+  api,
+  type BreakScheduleResponse,
+  type BreakWindowStatus,
+  type FlashDeal,
+  type Reservation,
+  type StudentProfile,
+} from '../lib/api'
 import { DealCard } from '../components/DealCard'
 import { BreakBellToast } from '../components/BreakBellToast'
 import { TaglineReveal } from '../components/TaglineReveal'
@@ -53,7 +59,18 @@ const TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
   { id: 'impact',   label: 'Impact',   Icon: BarChart3     },
 ]
 
-const CATEGORIES = ['All', 'Meals', 'Biryani', 'Snacks', 'Breakfast', 'Combos']
+const DEFAULT_CATEGORIES = [
+  'All',
+  'Breakfast',
+  'Meals',
+  'Biryani',
+  'Snacks',
+  'Combos',
+  'Rice',
+  'Beverages',
+  'Starters',
+  'Traditional',
+]
 const DEPARTMENTS = ['Computer Science', 'Information Science', 'Electronics & Comm', 'Mechanical', 'Civil']
 
 const PARTNER_LOGOS = [
@@ -65,49 +82,141 @@ const PARTNER_LOGOS = [
   'Sri Venkateshwara',
 ]
 
-const BREAK_SLOTS = [
-  { id: 0, label: 'Morning Tiffin', time: '10:30 to 10:45', status: 'Completed',  avg: '42% avg' },
-  { id: 1, label: 'Lunch Break',    time: '13:00 to 14:00', status: 'Active Now', isCurrent: true, avg: '51% avg' },
-  { id: 2, label: 'Evening Snacks', time: '16:30 to 16:45', status: 'Scheduled',  avg: '38% avg' },
+const FALLBACK_WINDOW_DEFS = [
+  { id: 1, label: 'Morning Break', start_time: '10:30', end_time: '10:45', avg: 42 },
+  { id: 2, label: 'Lunch Break',   start_time: '13:00', end_time: '14:00', avg: 51 },
+  { id: 3, label: 'Evening Break', start_time: '16:30', end_time: '16:45', avg: 38 },
 ]
 
-// ─── Student Campus Entry Screen ──────────────────────────────────────────────
+function buildClockSyncedSchedule(now = new Date()): BreakScheduleResponse {
+  const istMinutes = ((now.getUTCHours() * 60 + now.getUTCMinutes() + 330) % 1440)
+  const hh = String(Math.floor(istMinutes / 60)).padStart(2, '0')
+  const mm = String(istMinutes % 60).padStart(2, '0')
+  let activeLabel: string | null = null
+  let nextLabel: string | null = null
+
+  const windows: BreakWindowStatus[] = FALLBACK_WINDOW_DEFS.map(def => {
+    const [sh, sm] = def.start_time.split(':').map(Number)
+    const [eh, em] = def.end_time.split(':').map(Number)
+    const startMin = sh * 60 + sm
+    const endMin = eh * 60 + em
+    if (istMinutes >= startMin && istMinutes <= endMin) {
+      activeLabel = `${def.label} (${def.start_time} to ${def.end_time})`
+      return {
+        id: def.id,
+        label: def.label,
+        start_time: def.start_time,
+        end_time: def.end_time,
+        status: 'active',
+        status_label: 'Active Now',
+        is_current: true,
+        avg_discount_pct: def.avg,
+      }
+    }
+    if (istMinutes > endMin) {
+      return {
+        id: def.id,
+        label: def.label,
+        start_time: def.start_time,
+        end_time: def.end_time,
+        status: 'completed',
+        status_label: 'Completed',
+        is_current: false,
+        avg_discount_pct: def.avg,
+      }
+    }
+    if (!nextLabel) {
+      nextLabel = `${def.label} (${def.start_time})`
+    }
+    return {
+      id: def.id,
+      label: def.label,
+      start_time: def.start_time,
+      end_time: def.end_time,
+      status: 'upcoming',
+      status_label: 'Scheduled',
+      is_current: false,
+      avg_discount_pct: def.avg,
+    }
+  })
+
+  return {
+    current_time_ist: `${hh}:${mm}`,
+    active_window_label: activeLabel,
+    next_window_label: nextLabel,
+    windows,
+    categories: DEFAULT_CATEGORIES,
+    completed_meals_count: 0,
+    restaurants_count: PARTNER_LOGOS.length,
+  }
+}
+
+// ─── Student Campus Entry Screen (Email OTP Auth) ─────────────────────────────
 function StudentEntryScreen({
   onAuthenticated,
 }: {
   onAuthenticated: (profile: StudentProfile) => void
 }) {
+  const [step, setStep] = useState<'email' | 'verify'>('email')
+  const [email, setEmail] = useState('')
+  const [otpCode, setOtpCode] = useState('')
+  const [devOtpHint, setDevOtpHint] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [department, setDepartment] = useState('Computer Science')
   const [isVeg, setIsVeg] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const submitProfile = async (targetName: string, targetDept: string, targetVeg: boolean) => {
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmed = email.trim().toLowerCase()
+    if (!trimmed.includes('@') || !trimmed.split('@')[1]?.includes('.')) {
+      setError('Enter a valid campus or personal email address.')
+      return
+    }
     try {
       setSubmitting(true)
       setError(null)
-      const profile = await api.upsertStudentSession({
-        name: targetName,
-        department: targetDept,
-        is_vegetarian: targetVeg,
-      })
-      localStorage.setItem(STUDENT_STORAGE_KEY, JSON.stringify(profile))
-      onAuthenticated(profile)
+      const res = await api.requestStudentOtp(trimmed)
+      setDevOtpHint(res.dev_otp ?? null)
+      if (res.dev_otp) {
+        setOtpCode(res.dev_otp)
+      }
+      setStep('verify')
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to start student session')
+      setError(err instanceof Error ? err.message : 'Failed to send verification code')
     } finally {
       setSubmitting(false)
     }
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault()
     if (name.trim().length < 2) {
       setError('Enter your name (at least 2 characters) to continue.')
       return
     }
-    await submitProfile(name.trim(), department, isVeg)
+    if (otpCode.trim().length !== 6) {
+      setError('Enter the 6 digit verification code.')
+      return
+    }
+    try {
+      setSubmitting(true)
+      setError(null)
+      const profile = await api.verifyStudentOtp({
+        email: email.trim().toLowerCase(),
+        code: otpCode.trim(),
+        name: name.trim(),
+        department,
+        is_vegetarian: isVeg,
+      })
+      localStorage.setItem(STUDENT_STORAGE_KEY, JSON.stringify(profile))
+      onAuthenticated(profile)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Verification failed')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -117,7 +226,7 @@ function StudentEntryScreen({
 
         <h1 className="heading-4 mt-6 text-[#1E3A8A]">Enter campus food pass</h1>
         <p className="body-6 mt-2 text-slate-600">
-          Unlock surplus break deals near JNNCE, lock counter holds with instant UPI or cash, and get your 4 digit pickup PIN.
+          Verify your email once to browse live kitchen surplus, pay via Razorpay UPI, and receive your 4 digit pickup PIN.
         </p>
 
         {error && (
@@ -126,70 +235,123 @@ function StudentEntryScreen({
           </div>
         )}
 
-        <form onSubmit={e => void handleSubmit(e)} className="mt-5 space-y-4">
-          <div>
-            <label htmlFor="student-name" className="caption-3 block text-[#1E3A8A] mb-1">
-              Student Name
-            </label>
-            <input
-              id="student-name"
-              type="text"
-              required
-              value={name}
-              onChange={e => setName(e.target.value)}
-              placeholder="e.g. Rahul Sharma"
-              className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 placeholder-slate-400 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
-            />
-          </div>
+        {step === 'email' ? (
+          <form onSubmit={e => void handleRequestOtp(e)} className="mt-5 space-y-4">
+            <div>
+              <label htmlFor="student-email" className="caption-3 block text-[#1E3A8A] mb-1">
+                Student Email
+              </label>
+              <input
+                id="student-email"
+                type="email"
+                required
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                placeholder="e.g. rahul@jnnce.ac.in"
+                className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 placeholder-slate-400 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              />
+            </div>
 
-          <div>
-            <label htmlFor="student-dept" className="caption-3 block text-[#1E3A8A] mb-1">
-              Department
-            </label>
-            <select
-              id="student-dept"
-              value={department}
-              onChange={e => setDepartment(e.target.value)}
-              className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+            <button
+              type="submit"
+              disabled={submitting}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
             >
-              {DEPARTMENTS.map(dept => (
-                <option key={dept} value={dept}>
-                  {dept}
-                </option>
-              ))}
-            </select>
-          </div>
+              <UserCheck className="h-4 w-4" />
+              <span>{submitting ? 'Sending Code...' : 'Send 6-Digit Email Code'}</span>
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={e => void handleVerifyOtp(e)} className="mt-5 space-y-4">
+            {devOtpHint && (
+              <div className="rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-3.5 py-2 caption-1 text-[#1E3A8A]">
+                Dev OTP Code: <span className="font-bold tabular-nums">{devOtpHint}</span>
+              </div>
+            )}
 
-          <label className="flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] px-3.5 py-3 cursor-pointer">
-            <span className="body-5 text-slate-800">Default to Veg Only deals</span>
-            <input
-              type="checkbox"
-              checked={isVeg}
-              onChange={e => setIsVeg(e.target.checked)}
-              className="h-4 w-4 accent-[#1E3A8A]"
-            />
-          </label>
+            <div>
+              <label htmlFor="student-otp" className="caption-3 block text-[#1E3A8A] mb-1">
+                6-Digit Verification Code ({email})
+              </label>
+              <input
+                id="student-otp"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                required
+                value={otpCode}
+                onChange={e => setOtpCode(e.target.value)}
+                placeholder="Enter 6-digit code"
+                className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 tabular-nums focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              />
+            </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
-          >
-            <UserCheck className="h-4 w-4" />
-            <span>{submitting ? 'Entering Campus Feed...' : 'Enter Student App'}</span>
-          </button>
-        </form>
+            <div>
+              <label htmlFor="student-name" className="caption-3 block text-[#1E3A8A] mb-1">
+                Student Name
+              </label>
+              <input
+                id="student-name"
+                type="text"
+                required
+                value={name}
+                onChange={e => setName(e.target.value)}
+                placeholder="e.g. Rahul Sharma"
+                className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 placeholder-slate-400 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              />
+            </div>
 
-        <hr className="my-5 border-slate-200" />
+            <div>
+              <label htmlFor="student-dept" className="caption-3 block text-[#1E3A8A] mb-1">
+                Department
+              </label>
+              <select
+                id="student-dept"
+                value={department}
+                onChange={e => setDepartment(e.target.value)}
+                className="w-full rounded-xl border border-[#1E3A8A]/40 bg-[#F4FAF8] px-3.5 py-2.5 body-5 text-slate-900 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              >
+                {DEPARTMENTS.map(dept => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <button
-          type="button"
-          disabled={submitting}
-          onClick={() => void submitProfile('Rahul Sharma', 'Computer Science', false)}
-          className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#1E3A8A] bg-[#DBEAFE] px-4 py-2.5 button-sm text-[#1E3A8A] transition-colors hover:bg-blue-100 disabled:opacity-60"
-        >
-          Quick Demo Sign In · Rahul Sharma (CS)
-        </button>
+            <label className="flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-[#F4FAF8] px-3.5 py-3 cursor-pointer">
+              <span className="body-5 text-slate-800">Default to Veg Only deals</span>
+              <input
+                type="checkbox"
+                checked={isVeg}
+                onChange={e => setIsVeg(e.target.checked)}
+                className="h-4 w-4 accent-[#1E3A8A]"
+              />
+            </label>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => {
+                  setStep('email')
+                  setError(null)
+                }}
+                className="min-h-[48px] rounded-xl border border-[#1E3A8A] bg-white px-4 py-3 button-sm text-[#1E3A8A]"
+              >
+                Back
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="flex flex-1 min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-5 py-3 button-md text-white shadow-[3px_3px_0px_#1E3A8A] transition-transform duration-300 hover:-translate-y-0.5 active:translate-y-px disabled:opacity-60"
+              >
+                <UserCheck className="h-4 w-4" />
+                <span>{submitting ? 'Verifying...' : 'Verify & Enter'}</span>
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   )
@@ -403,9 +565,11 @@ function MobileHeader({
 // ─── Break Bell Mobile Banner ─────────────────────────────────────────────────
 function BreakBellBanner({
   dealCount,
+  activeLabel,
   onView,
 }: {
   dealCount: number
+  activeLabel: string
   onView: () => void
 }) {
   return (
@@ -415,7 +579,7 @@ function BreakBellBanner({
           <Bell className="h-5 w-5" />
         </div>
         <div>
-          <div className="title-4 font-bold">Lunch Break is Live</div>
+          <div className="title-4 font-bold">{activeLabel}</div>
           <div className="caption-4 text-white/90">{dealCount} flash deals near JNNCE</div>
         </div>
       </div>
@@ -437,6 +601,7 @@ function HeroSection({
   reservingId,
   reservedDealId,
   dealCount,
+  schedule,
   onBrowseClick,
 }: {
   featuredDeal: FlashDeal | undefined
@@ -444,8 +609,17 @@ function HeroSection({
   reservingId: number | null
   reservedDealId: number | undefined
   dealCount: number
+  schedule: BreakScheduleResponse
   onBrowseClick: () => void
 }) {
+  const statusPillText = schedule.active_window_label
+    ? `${schedule.active_window_label} · ${dealCount} Live Deals`
+    : schedule.next_window_label
+    ? `Kitchens Live · ${dealCount} Deals · Next: ${schedule.next_window_label}`
+    : `Live Kitchen Surplus (${schedule.current_time_ist} IST) · ${dealCount} Deals Open`
+
+  const kitchensCount = schedule.restaurants_count || PARTNER_LOGOS.length
+
   return (
     <section className="mb-10 pt-4 md:pt-8">
       <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-12">
@@ -453,7 +627,7 @@ function HeroSection({
           <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-[#1E3A8A] bg-white px-4 py-1.5 shadow-[2px_2px_0px_#1E3A8A]">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
             <span className="caption-3 text-[#1E3A8A]">
-              Lunch Break Active · {dealCount} Flash Deals Open
+              {statusPillText}
             </span>
           </div>
 
@@ -517,7 +691,7 @@ function HeroSection({
             <Star className="h-4 w-4 fill-[#FC8019] text-[#FC8019]" />
             <Star className="h-4 w-4 fill-[#FC8019] text-[#FC8019]" />
             <span className="caption-1 ml-1 text-slate-800">
-              8 Verified Shivamogga Kitchens Near JNNCE
+              {kitchensCount} Verified Shivamogga Kitchens Near JNNCE
             </span>
           </div>
           <hr className="flex-1 border-[#1E3A8A]/25" />
@@ -538,11 +712,19 @@ function HeroSection({
   )
 }
 
-// ─── Break Timeline (Desktop) ─────────────────────────────────────────────────
-function BreakTimeline({ activeSlot, onSelect }: { activeSlot: number; onSelect: (i: number) => void }) {
+// ─── Break Timeline (Desktop — Synced to Live IST Clock) ─────────────────────
+function BreakTimeline({
+  windows,
+  activeSlot,
+  onSelect,
+}: {
+  windows: BreakWindowStatus[]
+  activeSlot: number
+  onSelect: (i: number) => void
+}) {
   return (
     <div className="mb-6 grid grid-cols-3 gap-4">
-      {BREAK_SLOTS.map(slot => {
+      {windows.map(slot => {
         const isActive = activeSlot === slot.id
         return (
           <button
@@ -550,7 +732,7 @@ function BreakTimeline({ activeSlot, onSelect }: { activeSlot: number; onSelect:
             type="button"
             onClick={() => onSelect(slot.id)}
             className={`rounded-2xl border p-4 text-left transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              slot.isCurrent
+              slot.is_current
                 ? 'border-[#1E3A8A] bg-white shadow-[3px_3px_0px_#FC8019]'
                 : isActive
                 ? 'border-[#1E3A8A] bg-white shadow-[2px_2px_0px_#1E3A8A]'
@@ -559,30 +741,32 @@ function BreakTimeline({ activeSlot, onSelect }: { activeSlot: number; onSelect:
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <span className="caption-4 uppercase tracking-wider text-slate-500">{slot.time}</span>
+                <span className="caption-4 uppercase tracking-wider text-slate-500">
+                  {slot.start_time} to {slot.end_time}
+                </span>
                 <h3 className="title-2 mt-1 text-slate-900">{slot.label}</h3>
               </div>
               <span
                 className={`rounded-full border px-3 py-1 caption-3 ${
-                  slot.isCurrent
+                  slot.is_current
                     ? 'border-[#1E3A8A] bg-[#FC8019] text-white'
-                    : slot.status === 'Completed'
+                    : slot.status === 'completed'
                     ? 'border-slate-300 bg-slate-100 text-slate-600'
                     : 'border-emerald-700 bg-emerald-50 text-emerald-800'
                 }`}
               >
-                {slot.status}
+                {slot.status_label}
               </span>
             </div>
             <div className="mt-3 flex items-center justify-between pt-2">
               <span
                 className={`rounded-lg px-2.5 py-1 caption-3 ${
-                  slot.isCurrent ? 'bg-[#1E3A8A] text-white' : 'bg-[#F4FAF8] text-[#1E3A8A]'
+                  slot.is_current ? 'bg-[#1E3A8A] text-white' : 'bg-[#F4FAF8] text-[#1E3A8A]'
                 }`}
               >
-                {slot.avg}
+                {slot.avg_discount_pct}% avg
               </span>
-              <span className="caption-4 text-slate-500">Surplus Discount</span>
+              <span className="caption-4 text-slate-500">Live Discount</span>
             </div>
           </button>
         )
@@ -617,6 +801,8 @@ function ReservationBanner({
       ? 'bg-[#1E3A8A] text-white'
       : 'bg-amber-600 text-white'
 
+  const hotelName = res.restaurant_name ?? 'Partner Kitchen'
+
   return (
     <div className={`animate-pop-in mb-6 rounded-2xl border p-4 shadow-[3px_3px_0px_#1E3A8A] ${statusColor}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -633,18 +819,30 @@ function ReservationBanner({
               <span className="title-3 font-semibold text-slate-900">
                 Hold #RB {res.id} {res.item_name ? `· ${res.item_name}` : ''}
               </span>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#1E3A8A] bg-white px-2.5 py-0.5 caption-3 text-[#1E3A8A]">
+                <Store className="h-3 w-3 text-[#FC8019]" />
+                {hotelName}
+              </span>
               <span className={`rounded-full px-3 py-0.5 caption-3 uppercase ${statusBadge}`}>
                 {res.status}
               </span>
               <span className="rounded-full border border-[#1E3A8A]/30 bg-white px-2.5 py-0.5 caption-3 text-[#1E3A8A]">
-                {res.payment_status === 'paid' ? 'Paid UPI' : 'Pay at Counter'}
+                {res.payment_status === 'paid'
+                  ? 'Paid UPI'
+                  : res.payment_status === 'refunded'
+                  ? 'Refunded'
+                  : res.payment_status === 'refund_pending'
+                  ? 'Refunding'
+                  : 'Awaiting Payment'}
               </span>
             </div>
             <p className="body-5 mt-1 text-slate-800">
-              {res.status === 'pending' && 'Waiting for kitchen confirmation (10 min SLA).'}
-              {res.status === 'confirmed' && `Confirmed by ${res.restaurant_name ?? 'kitchen'}. Show your Pickup PIN at the counter.`}
-              {res.status === 'rejected' && `Unavailable: ${res.rejection_reason ?? 'sold out at counter'}.`}
-              {res.status === 'completed' && 'Meal rescued. Order complete.'}
+              {res.status === 'awaiting_payment' && `Complete UPI payment to unlock your pickup PIN at ${hotelName}.`}
+              {res.status === 'pending' && `Paid via UPI. Waiting for ${hotelName} confirmation (15 min pickup window).`}
+              {res.status === 'confirmed' && `Confirmed by ${hotelName}. Show your Pickup PIN at the counter.`}
+              {res.status === 'rejected' && `Rejected by ${hotelName}: ${res.rejection_reason ?? 'sold out at counter'}. Refund initiated.`}
+              {res.status === 'payment_expired' && `Payment lease expired for ${hotelName}.`}
+              {res.status === 'completed' && `Picked up at ${hotelName}. Order complete.`}
             </p>
             <p className="caption-1 mt-1 text-slate-700">
               Pickup by {new Date(res.pickup_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -659,7 +857,7 @@ function ReservationBanner({
               <span className="caption-3 text-[#1E3A8A] tabular-nums">PIN {res.pickup_code}</span>
             </div>
           )}
-          {(res.status === 'completed' || res.status === 'rejected') && (
+          {(res.status === 'completed' || res.status === 'rejected' || res.status === 'payment_expired') && (
             <button
               type="button"
               onClick={onDismiss}
@@ -680,6 +878,7 @@ function DealsTab({
   loading,
   error,
   refreshDeals,
+  schedule,
   activeSlot,
   onSelectSlot,
   onReserve,
@@ -695,6 +894,7 @@ function DealsTab({
   loading: boolean
   error: string | null
   refreshDeals: () => void
+  schedule: BreakScheduleResponse
   activeSlot: number
   onSelectSlot: (i: number) => void
   onReserve: (id: number) => void
@@ -731,28 +931,18 @@ function DealsTab({
   }, [deals, vegOnly, category, search, sortBy])
 
   const cols = useMemo(() => {
-    const breakfastKeywords = ['dosa', 'idli', 'tiffin', 'breakfast', 'vada', 'bath']
-    const lunchKeywords = ['meal', 'biryani', 'thali', 'rice', 'parcel']
+    const tiffinCats = new Set(['Breakfast', 'Snacks', 'Traditional', 'Beverages'])
+    const mealCats = new Set(['Meals', 'Biryani', 'Rice'])
 
-    const col0 = filtered.filter(d =>
-      d.item?.category === 'Breakfast' ||
-      breakfastKeywords.some(k => d.item?.name.toLowerCase().includes(k)),
-    )
-    const col1 = filtered.filter(
-      d =>
-        !col0.includes(d) &&
-        (d.item?.category === 'Meals' ||
-          d.item?.category === 'Biryani' ||
-          lunchKeywords.some(k => d.item?.name.toLowerCase().includes(k))),
-    )
+    const col0 = filtered.filter(d => tiffinCats.has(d.item?.category ?? ''))
+    const col1 = filtered.filter(d => mealCats.has(d.item?.category ?? ''))
     const col2 = filtered.filter(d => !col0.includes(d) && !col1.includes(d))
-
-    if (col0.length === 0 && col1.length === 0) {
-      const half = Math.ceil(filtered.length / 2)
-      return { col0: [], col1: filtered.slice(0, half), col2: filtered.slice(half) }
-    }
     return { col0, col1, col2 }
   }, [filtered])
+
+  const mobileTimeText = schedule.active_window_label
+    ? schedule.active_window_label
+    : `Live Feed (${schedule.current_time_ist} IST)`
 
   if (loading && deals.length === 0) {
     return (
@@ -789,7 +979,7 @@ function DealsTab({
     <div id="live-deals-feed">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none snap-x-mandatory">
-          {CATEGORIES.map(cat => (
+          {(schedule.categories.length > 0 ? schedule.categories : DEFAULT_CATEGORIES).map(cat => (
             <button
               key={cat}
               type="button"
@@ -846,13 +1036,13 @@ function DealsTab({
       </div>
 
       <div className="hidden md:block">
-        <BreakTimeline activeSlot={activeSlot} onSelect={onSelectSlot} />
+        <BreakTimeline windows={schedule.windows} activeSlot={activeSlot} onSelect={onSelectSlot} />
       </div>
 
       <div className="md:hidden mb-4 flex items-center justify-between rounded-2xl border border-[#1E3A8A] bg-white px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="h-2.5 w-2.5 rounded-full bg-[#FC8019] animate-pulse" />
-          <span className="title-4 text-slate-900">Lunch Break 13:00 to 14:00</span>
+          <span className="title-4 text-slate-900">{mobileTimeText}</span>
         </div>
         <span className="rounded-full bg-[#FC8019] px-2.5 py-0.5 caption-3 text-white">LIVE</span>
       </div>
@@ -866,7 +1056,7 @@ function DealsTab({
           </div>
           <h3 className="heading-6 text-slate-900">No deals match your filter</h3>
           <p className="body-6 mx-auto mt-2 max-w-sm text-slate-600">
-            Deals publish 15 minutes before each campus break window. Try clearing your filter or check back at 13:00.
+            Clear your search or category filter, or watch for live restaurant drops as partner kitchens post surplus.
           </p>
         </div>
       ) : (
@@ -874,7 +1064,7 @@ function DealsTab({
           <div className="hidden md:grid grid-cols-3 gap-6">
             <div className="space-y-4">
               <div className="flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-white px-4 py-2.5">
-                <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Morning Tiffin</span>
+                <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Tiffins & Snacks</span>
                 <span className="rounded-full bg-[#F4FAF8] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">{cols.col0.length}</span>
               </div>
               {cols.col0.map((d, idx) => (
@@ -882,29 +1072,29 @@ function DealsTab({
               ))}
               {cols.col0.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-[#1E3A8A]/30 bg-white/60 p-6 text-center body-6 text-slate-500">
-                  Window cleared.
+                  No tiffin or snack surplus active.
                 </div>
               )}
             </div>
 
             <div className="space-y-4">
               <div className="flex items-center justify-between rounded-xl border border-[#1E3A8A] bg-[#FC8019] px-4 py-2.5 text-white shadow-[2px_2px_0px_#1E3A8A]">
-                <span className="title-4 uppercase tracking-wide">Lunch Break</span>
-                <span className="rounded-full bg-white px-2.5 py-0.5 caption-3 text-[#1E3A8A]">Active</span>
+                <span className="title-4 uppercase tracking-wide">Meals, Rice & Biryani</span>
+                <span className="rounded-full bg-white px-2.5 py-0.5 caption-3 text-[#1E3A8A]">{cols.col1.length}</span>
               </div>
               {cols.col1.map((d, idx) => (
                 <DealCard key={d.id} index={idx} deal={d} onReserve={onReserve} isReserving={reservingId === d.id} isReserved={reservedDealId === d.id} />
               ))}
               {cols.col1.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-[#1E3A8A]/30 bg-white/60 p-6 text-center body-6 text-slate-500">
-                  No lunch deals active.
+                  No meal or biryani surplus active.
                 </div>
               )}
             </div>
 
             <div className="space-y-4">
               <div className="flex items-center justify-between rounded-xl border border-[#1E3A8A]/20 bg-white px-4 py-2.5">
-                <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Evening Snacks</span>
+                <span className="title-4 uppercase tracking-wide text-[#1E3A8A]">Combos & Starters</span>
                 <span className="rounded-full bg-[#F4FAF8] px-2.5 py-0.5 caption-3 text-[#1E3A8A]">{cols.col2.length}</span>
               </div>
               {cols.col2.map((d, idx) => (
@@ -912,7 +1102,7 @@ function DealsTab({
               ))}
               {cols.col2.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-[#1E3A8A]/30 bg-white/60 p-6 text-center body-6 text-slate-500">
-                  Scheduled 16:30.
+                  No combo or starter surplus active.
                 </div>
               )}
             </div>
@@ -930,33 +1120,60 @@ function DealsTab({
 }
 
 // ─── Schedule Tab ─────────────────────────────────────────────────────────────
-function ScheduleTab() {
-  const slots = [
-    { label: 'Morning Break', time: '10:30 to 10:45', desc: 'Idli, Dosa, Tiffin and Filter Coffee', partners: 'Hotel Samrat Ashok, Sri Venkateshwara Grand, Udupi Sri Krishna', badge: 'Completed', cls: 'border-slate-300 bg-slate-100 text-slate-600' },
-    { label: 'Lunch Break', time: '13:00 to 14:00', desc: 'Meals, Biryani, Thali and Parottas', partners: 'Biryani Paradise, Hotel Jewel Rock, Malnad Kitchen, Samrat Ashok', badge: 'Active Now', cls: 'border-[#1E3A8A] bg-[#FC8019] text-white' },
-    { label: 'Evening Break', time: '16:30 to 16:45', desc: 'Vada Sambar, Bhajji, Tea and Juices', partners: 'Meenakshi Bhavan Darshini, Sri Guru Darshini', badge: 'Scheduled', cls: 'border-emerald-700 bg-emerald-50 text-emerald-800' },
-  ]
+function ScheduleTab({ schedule }: { schedule: BreakScheduleResponse }) {
+  const windowDetails: Record<string, { desc: string; partners: string }> = {
+    'Morning Break': {
+      desc: 'Idli, Dosa, Tiffin and Filter Coffee',
+      partners: 'Hotel Samrat Ashok, Sri Venkateshwara Grand, Udupi Sri Krishna',
+    },
+    'Lunch Break': {
+      desc: 'Meals, Biryani, Thali and Parottas',
+      partners: 'Biryani Paradise, Hotel Jewel Rock, Malnad Kitchen, Samrat Ashok',
+    },
+    'Evening Break': {
+      desc: 'Vada Sambar, Bhajji, Tea and Juices',
+      partners: 'Meenakshi Bhavan Darshini, Sri Guru Darshini',
+    },
+  }
+
   return (
     <div className="animate-tab-enter space-y-5">
-      <div>
-        <h2 className="heading-4 text-[#1E3A8A]">JNNCE Break Schedule</h2>
-        <p className="body-2 mt-1 text-slate-600">
-          Deals open 15 minutes before each bell. Reserve before the window closes.
-        </p>
-      </div>
-      {slots.map(s => (
-        <div key={s.label} className="rounded-2xl border border-[#1E3A8A] bg-white p-5 shadow-[3px_3px_0px_#1E3A8A]">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="title-1 text-slate-900">{s.label}</div>
-              <div className="body-4 mt-1 text-[#1E3A8A]">{s.time}</div>
-              <div className="body-3 mt-2 text-slate-700">{s.desc}</div>
-              <div className="caption-1 mt-1 text-slate-500">{s.partners}</div>
-            </div>
-            <span className={`shrink-0 rounded-full border px-4 py-1.5 caption-3 uppercase ${s.cls}`}>{s.badge}</span>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="heading-4 text-[#1E3A8A]">JNNCE Break Schedule</h2>
+          <p className="body-2 mt-1 text-slate-600">
+            Synced live against IST campus time ({schedule.current_time_ist} IST). Kitchens can also push surplus anytime.
+          </p>
         </div>
-      ))}
+        <span className="rounded-full border border-[#1E3A8A] bg-white px-3.5 py-1.5 caption-3 text-[#1E3A8A]">
+          Current Clock: {schedule.current_time_ist} IST
+        </span>
+      </div>
+      {schedule.windows.map(s => {
+        const meta = windowDetails[s.label] ?? { desc: 'Campus Kitchen Surplus Window', partners: 'Verified JNNCE Partner Kitchens' }
+        const badgeCls =
+          s.is_current
+            ? 'border-[#1E3A8A] bg-[#FC8019] text-white'
+            : s.status === 'completed'
+            ? 'border-slate-300 bg-slate-100 text-slate-600'
+            : 'border-emerald-700 bg-emerald-50 text-emerald-800'
+
+        return (
+          <div key={s.id} className="rounded-2xl border border-[#1E3A8A] bg-white p-5 shadow-[3px_3px_0px_#1E3A8A]">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div className="title-1 text-slate-900">{s.label}</div>
+                <div className="body-4 mt-1 text-[#1E3A8A]">{s.start_time} to {s.end_time} IST</div>
+                <div className="body-3 mt-2 text-slate-700">{meta.desc}</div>
+                <div className="caption-1 mt-1 text-slate-500">{meta.partners}</div>
+              </div>
+              <span className={`shrink-0 rounded-full border px-4 py-1.5 caption-3 uppercase ${badgeCls}`}>
+                {s.status_label}
+              </span>
+            </div>
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -996,6 +1213,10 @@ function HoldsTab({ reservation }: { reservation: Reservation | null }) {
               Hold #RB {reservation.id} {reservation.item_name ? `· ${reservation.item_name}` : ''}
             </span>
             <div className="mt-1 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#1E3A8A] bg-[#F4FAF8] px-3 py-0.5 caption-3 text-[#1E3A8A]">
+                <Store className="h-3.5 w-3.5 text-[#FC8019]" />
+                {reservation.restaurant_name ?? 'Partner Kitchen'}
+              </span>
               <span className="rounded-full bg-emerald-700 px-3 py-0.5 caption-3 uppercase text-white">
                 {reservation.status}
               </span>
@@ -1053,9 +1274,9 @@ function HoldsTab({ reservation }: { reservation: Reservation | null }) {
 }
 
 // ─── Impact Tab ───────────────────────────────────────────────────────────────
-function ImpactTab({ dealCount }: { dealCount: number }) {
-  const meals = dealCount > 0 ? 38 : 0
-  const co2 = Math.round(meals * 2.5)
+function ImpactTab({ completedMeals }: { completedMeals: number }) {
+  const meals = completedMeals
+  const co2 = Number((meals * 2.5).toFixed(1))
   const savings = meals * 55
   return (
     <div className="animate-tab-enter space-y-6">
@@ -1102,11 +1323,12 @@ export function StudentApp() {
     }
   })
 
-  const studentId = student?.id ?? 1
-  const { deals, loading, error, connectionStatus, refreshDeals } = useDeals({ studentId })
-
+  const [schedule, setSchedule] = useState<BreakScheduleResponse>(() => buildClockSyncedSchedule())
   const [activeTab,    setActiveTab]    = useState<TabId>('deals')
-  const [activeSlot,   setActiveSlot]   = useState(1)
+  const [activeSlot,   setActiveSlot]   = useState(() => {
+    const init = buildClockSyncedSchedule()
+    return init.windows.find(w => w.is_current)?.id ?? init.windows[0]?.id ?? 1
+  })
   const [search,       setSearch]       = useState('')
   const [showSearch,   setShowSearch]   = useState(false)
   const [vegOnly,      setVegOnly]      = useState(() => student?.is_vegetarian ?? false)
@@ -1114,23 +1336,97 @@ export function StudentApp() {
 
   const [checkoutDeal,     setCheckoutDeal]     = useState<FlashDeal | null>(null)
   const [reservation,      setReservation]      = useState<Reservation | null>(null)
-  const [reservingId,      setReservingId]      = useState<number | null>(null)
+  const [reservingId]                           = useState<number | null>(null)
   const [reservationError, setReservationError] = useState<string | null>(null)
 
   const [breakBellOpen,  setBreakBellOpen]  = useState(false)
   const [breakBellCount, setBreakBellCount] = useState(0)
 
-  const sseUrl = student ? `${API_BASE}/sse/student/${student.id}` : null
-  useSSE(sseUrl, {
-    enabled: Boolean(student),
-    onMessage: event => {
-      if (event.type === 'break_bell' && 'deals' in event) {
-        setBreakBellCount((event.deals as unknown[]).length)
-        setBreakBellOpen(true)
-      } else if (event.type === 'reservation_update' && 'reservation' in event) {
-        setReservation(event.reservation)
+  const refreshActiveHold = useCallback(async () => {
+    try {
+      const active = await api.getActiveReservation()
+      setReservation(active)
+    } catch {
+      // Ignore if unauthenticated or transient error
+    }
+  }, [])
+
+  // Validate cookie session & hydrate active hold on boot
+  useEffect(() => {
+    let active = true
+    const timer = setTimeout(() => {
+      void api
+        .getStudentMe()
+        .then(profile => {
+          if (!active) return
+          setStudent(profile)
+          setVegOnly(profile.is_vegetarian)
+          localStorage.setItem(STUDENT_STORAGE_KEY, JSON.stringify(profile))
+          return api.getActiveReservation()
+        })
+        .then(hold => {
+          if (active && hold !== undefined) {
+            setReservation(hold)
+          }
+        })
+        .catch(() => {
+          if (!active) return
+          localStorage.removeItem(STUDENT_STORAGE_KEY)
+          setStudent(null)
+        })
+    }, 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [])
+
+  const refreshSchedule = useCallback(async () => {
+    try {
+      const live = await api.getBreakWindows()
+      setSchedule(live)
+      const curr = live.windows.find(w => w.is_current)
+      if (curr) {
+        setActiveSlot(curr.id)
       }
-    },
+    } catch {
+      setSchedule(buildClockSyncedSchedule())
+    }
+  }, [])
+
+  useEffect(() => {
+    const initTimer = setTimeout(() => {
+      void refreshSchedule()
+    }, 0)
+    const clockInterval = setInterval(() => {
+      void refreshSchedule()
+    }, 60_000)
+    return () => {
+      clearTimeout(initTimer)
+      clearInterval(clockInterval)
+    }
+  }, [refreshSchedule])
+
+  const handleBreakBell = useCallback((incomingDeals: FlashDeal[]) => {
+    setBreakBellCount(incomingDeals.length)
+    setBreakBellOpen(true)
+  }, [])
+
+  const handleReservationUpdate = useCallback((updated: Reservation) => {
+    setReservation(updated)
+  }, [])
+
+  const handleReconnectSync = useCallback(() => {
+    void refreshActiveHold()
+    void refreshSchedule()
+  }, [refreshActiveHold, refreshSchedule])
+
+  const { deals, loading, error, connectionStatus, refreshDeals } = useDeals({
+    studentId: student?.id ?? null,
+    enabled: Boolean(student),
+    onBreakBell: handleBreakBell,
+    onReservationUpdate: handleReservationUpdate,
+    onReconnectSync: handleReconnectSync,
   })
 
   const handleOpenCheckout = (dealId: number) => {
@@ -1139,34 +1435,22 @@ export function StudentApp() {
     setCheckoutDeal(found)
   }
 
-  const handleConfirmCheckout = async (payload: {
-    dealId: number
-    quantity: number
-    paymentMethod: PaymentMethod
-    transactionId?: string
-  }) => {
-    if (!student) return
-    try {
-      setReservingId(payload.dealId)
-      setReservationError(null)
-      const res = await api.createReservation({
-        flash_deal_id: payload.dealId,
-        student_id: student.id,
-        quantity: payload.quantity,
-        payment_method: payload.paymentMethod,
-        transaction_id: payload.transactionId,
-      })
-      setReservation(res)
-      setCheckoutDeal(null)
-    } catch (err: unknown) {
-      setReservationError(err instanceof Error ? err.message : 'Reservation failed')
-      setCheckoutDeal(null)
-    } finally {
-      setReservingId(null)
-    }
+  const handleCheckoutCompleted = (verified: Reservation) => {
+    setReservation(verified)
+    setCheckoutDeal(null)
+    void refreshDeals()
   }
 
-  const handleSignOut = () => {
+  const handleCheckoutError = (msg: string) => {
+    setReservationError(msg)
+  }
+
+  const handleSignOut = async () => {
+    try {
+      await api.logout()
+    } catch {
+      // Clear local session regardless
+    }
     localStorage.removeItem(STUDENT_STORAGE_KEY)
     setStudent(null)
     setReservation(null)
@@ -1179,6 +1463,7 @@ export function StudentApp() {
   const handleAuthenticated = (profile: StudentProfile) => {
     setStudent(profile)
     setVegOnly(profile.is_vegetarian)
+    void refreshActiveHold()
   }
 
   if (!student) {
@@ -1192,7 +1477,7 @@ export function StudentApp() {
           open={breakBellOpen}
           onOpenChange={setBreakBellOpen}
           dealCount={breakBellCount || deals.length}
-          breakLabel="Lunch Break (13:00 to 14:00)"
+          breakLabel={schedule.active_window_label ?? `Live Kitchen Feed (${schedule.current_time_ist} IST)`}
           onViewDeals={() => setActiveTab('deals')}
         />
       </div>
@@ -1202,7 +1487,8 @@ export function StudentApp() {
         deal={checkoutDeal}
         isSubmitting={reservingId !== null}
         onClose={() => setCheckoutDeal(null)}
-        onConfirm={handleConfirmCheckout}
+        onCompleted={handleCheckoutCompleted}
+        onError={handleCheckoutError}
       />
 
       <DesktopNav
@@ -1213,7 +1499,7 @@ export function StudentApp() {
         search={search}
         onSearch={setSearch}
         student={student}
-        onSignOut={handleSignOut}
+        onSignOut={() => void handleSignOut()}
       />
 
       <MobileHeader
@@ -1224,13 +1510,14 @@ export function StudentApp() {
         showSearch={showSearch}
         onToggleSearch={() => setShowSearch(v => !v)}
         student={student}
-        onSignOut={handleSignOut}
+        onSignOut={() => void handleSignOut()}
       />
 
       <main className="flex-1 overflow-y-auto scroll-smooth-touch">
         {breakBellOpen && (
           <BreakBellBanner
             dealCount={breakBellCount || deals.length}
+            activeLabel={schedule.active_window_label ?? 'Live Kitchen Drop'}
             onView={() => {
               setActiveTab('deals')
               setBreakBellOpen(false)
@@ -1260,6 +1547,7 @@ export function StudentApp() {
                 reservingId={reservingId}
                 reservedDealId={reservation?.flash_deal_id}
                 dealCount={deals.length}
+                schedule={schedule}
                 onBrowseClick={scrollToFeed}
               />
 
@@ -1268,6 +1556,7 @@ export function StudentApp() {
                 loading={loading}
                 error={error}
                 refreshDeals={refreshDeals}
+                schedule={schedule}
                 activeSlot={activeSlot}
                 onSelectSlot={setActiveSlot}
                 onReserve={handleOpenCheckout}
@@ -1284,9 +1573,9 @@ export function StudentApp() {
             </>
           )}
 
-          {activeTab === 'schedule' && <ScheduleTab />}
+          {activeTab === 'schedule' && <ScheduleTab schedule={schedule} />}
           {activeTab === 'holds'    && <HoldsTab reservation={reservation} />}
-          {activeTab === 'impact'   && <ImpactTab dealCount={deals.length} />}
+          {activeTab === 'impact'   && <ImpactTab completedMeals={schedule.completed_meals_count} />}
 
           {/* Pure Consumer Footer */}
           <footer className="mt-12 pt-6 pb-4 text-center">
