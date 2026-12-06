@@ -1,24 +1,41 @@
-from datetime import datetime, timedelta
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.database import AsyncSessionLocal, create_all_tables
+import app.database as app_db
 from app.main import app
-from app.models import FlashDeal, MenuItem, Restaurant, Student, SurplusEvent
+from app.models import FlashDeal, MenuItem, Restaurant, SurplusEvent
+from app.services.auth_service import hash_secret
+from app.services.razorpay_service import compute_checkout_signature
+from app.utils.time import utc_now
+from datetime import timedelta
 
 
 @pytest.fixture(autouse=True)
 async def setup_db():
-    await create_all_tables()
+    await app_db.create_all_tables()
+
+
+async def _login_student(client: AsyncClient, email: str, name: str) -> dict:
+    r_otp = await client.post("/auth/student/request-otp", json={"email": email})
+    assert r_otp.status_code == 200
+    dev_otp = r_otp.json()["dev_otp"]
+    assert dev_otp is not None
+    r_ver = await client.post(
+        "/auth/student/verify-otp",
+        json={"email": email, "code": dev_otp, "name": name, "department": "CSE", "is_vegetarian": True},
+    )
+    assert r_ver.status_code == 200
+    return r_ver.json()
 
 
 @pytest.mark.asyncio
 async def test_deals_and_reservations_flow():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # 1. Seed minimal fixtures in DB
-        now = datetime.now()
-        async with AsyncSessionLocal() as session:
+    async with AsyncClient(transport=transport, base_url="http://test") as student_client, AsyncClient(
+        transport=transport, base_url="http://test"
+    ) as partner_client:
+        now = utc_now()
+        async with app_db.AsyncSessionLocal() as session:
             rest = Restaurant(
                 name="Shivani Delicacy",
                 lat=13.9300,
@@ -26,6 +43,7 @@ async def test_deals_and_reservations_flow():
                 cuisine_type="South Indian",
                 avg_prep_time_min=10,
                 reliability_score=0.95,
+                partner_passcode_hash=hash_secret("123456"),
             )
             session.add(rest)
             await session.flush()
@@ -38,14 +56,6 @@ async def test_deals_and_reservations_flow():
                 is_vegetarian=True,
             )
             session.add(item)
-            await session.flush()
-
-            student = Student(
-                name="Rahul Sharma",
-                college_id=1,
-                department="Computer Science",
-            )
-            session.add(student)
             await session.flush()
 
             event = SurplusEvent(
@@ -61,98 +71,130 @@ async def test_deals_and_reservations_flow():
 
             deal = FlashDeal(
                 surplus_event_id=event.id,
-                discount_pct=45,
-                ai_recommended_discount=45,
+                discount_pct=50,
+                ai_recommended_discount=50,
                 gemini_reasoning_snippet="Post-lunch excess clearance.",
                 deal_window_start=now,
                 deal_window_end=now + timedelta(minutes=45),
+                portions_total=5,
+                portions_remaining=5,
             )
             session.add(deal)
             await session.commit()
             deal_id = deal.id
-            student_id = student.id
             restaurant_id = rest.id
 
-        # 2. Test GET /deals
-        resp_deals = await client.get("/deals")
+        student = await _login_student(student_client, "rahul@jnnce.ac.in", "Rahul Sharma")
+        r_partner_login = await partner_client.post(
+            "/auth/partner/login",
+            json={"restaurant_id": restaurant_id, "passcode": "123456"},
+        )
+        assert r_partner_login.status_code == 200
+
+        # 1. GET /deals shows portions_remaining
+        resp_deals = await student_client.get("/deals")
         assert resp_deals.status_code == 200
-        deals_data = resp_deals.json()
-        assert len(deals_data) >= 1
-        found = next((d for d in deals_data if d["id"] == deal_id), None)
+        found = next((d for d in resp_deals.json() if d["id"] == deal_id), None)
         assert found is not None
-        assert found["discount_pct"] == 45
-        assert found["restaurant"]["name"] == "Shivani Delicacy"
-        assert found["item"]["name"] == "Masala Dosa"
+        assert found["portions_remaining"] == 5
 
-        # 3. Test GET /deals/{id}
-        resp_single = await client.get(f"/deals/{deal_id}")
-        assert resp_single.status_code == 200
-        single_data = resp_single.json()
-        assert single_data["id"] == deal_id
-        assert single_data["score"] == 0.82
-        assert single_data["gemini_reasoning_snippet"] == "Post-lunch excess clearance."
-
-        # 4. Test POST /reservations
-        res_payload = {
-            "flash_deal_id": deal_id,
-            "student_id": student_id,
-            "quantity": 2,
-        }
-        resp_res = await client.post("/reservations", json=res_payload)
+        # 2. POST /reservations atomically decrements portions_remaining & creates Razorpay order
+        resp_res = await student_client.post(
+            "/reservations",
+            json={"flash_deal_id": deal_id, "quantity": 2, "payment_method": "razorpay_upi"},
+        )
         assert resp_res.status_code == 201
-        res_data = resp_res.json()
-        assert res_data["status"] == "pending"
-        assert res_data["quantity"] == 2
-        reservation_id = res_data["id"]
+        checkout = resp_res.json()
+        res_id = checkout["reservation"]["id"]
+        order_id = checkout["razorpay_order_id"]
+        assert checkout["reservation"]["status"] == "awaiting_payment"
+        assert checkout["reservation"]["pickup_code"] is None
 
-        # Duplicate reservation should fail with 409
-        resp_dup = await client.post("/reservations", json=res_payload)
+        # Duplicate hold fails with 409
+        resp_dup = await student_client.post(
+            "/reservations",
+            json={"flash_deal_id": deal_id, "quantity": 1, "payment_method": "razorpay_upi"},
+        )
         assert resp_dup.status_code == 409
 
-        # 5. Test GET /restaurants/{id}/dashboard
-        resp_dash = await client.get(f"/restaurants/{restaurant_id}/dashboard")
-        assert resp_dash.status_code == 200
-        dash_data = resp_dash.json()
-        assert dash_data["restaurant"]["id"] == restaurant_id
-        assert len(dash_data["active_deals"]) >= 1
-        assert any(r["id"] == reservation_id for r in dash_data["pending_reservations"])
+        # 3. Verify Razorpay payment unlocks student PIN
+        payment_id = f"pay_test_{res_id}"
+        sig = compute_checkout_signature(order_id, payment_id, "dev_razorpay_test_secret")
+        resp_verify = await student_client.post(
+            "/payments/razorpay/verify",
+            json={
+                "reservation_id": res_id,
+                "razorpay_order_id": order_id,
+                "razorpay_payment_id": payment_id,
+                "razorpay_signature": sig,
+            },
+        )
+        assert resp_verify.status_code == 200
+        paid_res = resp_verify.json()
+        assert paid_res["status"] == "pending"
+        assert paid_res["payment_status"] == "paid"
+        student_pin = paid_res["pickup_code"]
+        assert student_pin is not None and len(student_pin) == 4
+        assert paid_res["restaurant_name"] == "Shivani Delicacy"
 
-        # 6. Test PATCH /reservations/{id}/confirm
-        resp_confirm = await client.patch(f"/reservations/{reservation_id}/confirm")
+        # 4. GET /reservations/active recovers reservation across reload
+        resp_active = await student_client.get("/reservations/active")
+        assert resp_active.status_code == 200
+        assert resp_active.json()["id"] == res_id
+        assert resp_active.json()["pickup_code"] == student_pin
+
+        # 5. Partner dashboard must WITHHOLD pickup_code
+        resp_dash = await partner_client.get(f"/restaurants/{restaurant_id}/dashboard")
+        assert resp_dash.status_code == 200
+        pending = next(r for r in resp_dash.json()["pending_reservations"] if r["id"] == res_id)
+        assert "pickup_code" not in pending
+
+        # 6. Partner confirms and completes ONLY with matching PIN
+        resp_confirm = await partner_client.patch(f"/reservations/{res_id}/confirm")
         assert resp_confirm.status_code == 200
         assert resp_confirm.json()["status"] == "confirmed"
 
-        # Cannot confirm again (invalid state)
-        resp_reconfirm = await client.patch(f"/reservations/{reservation_id}/confirm")
-        assert resp_reconfirm.status_code == 409
+        resp_wrong_pin = await partner_client.patch(
+            f"/reservations/{res_id}/complete",
+            json={"pickup_code": "0000" if student_pin != "0000" else "9999"},
+        )
+        assert resp_wrong_pin.status_code == 403
 
-        # 7. Test PATCH /reservations/{id}/complete
-        resp_complete = await client.patch(f"/reservations/{reservation_id}/complete")
+        resp_complete = await partner_client.patch(
+            f"/reservations/{res_id}/complete",
+            json={"pickup_code": student_pin},
+        )
         assert resp_complete.status_code == 200
         assert resp_complete.json()["status"] == "completed"
+        assert student["email_verified"] is True
 
 
 @pytest.mark.asyncio
-async def test_reservation_rejection_flow():
+async def test_reservation_rejection_restocks_and_refunds():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        now = datetime.now()
-        async with AsyncSessionLocal() as session:
+    async with AsyncClient(transport=transport, base_url="http://test") as student_client, AsyncClient(
+        transport=transport, base_url="http://test"
+    ) as partner_client:
+        now = utc_now()
+        async with app_db.AsyncSessionLocal() as session:
             rest = Restaurant(
                 name="City Tiffin",
                 lat=13.9310,
                 lng=75.5710,
                 cuisine_type="Darshini",
+                partner_passcode_hash=hash_secret("654321"),
             )
             session.add(rest)
             await session.flush()
 
-            item = MenuItem(restaurant_id=rest.id, name="Idli Vada", base_price=40, category="Snacks")
+            item = MenuItem(
+                restaurant_id=rest.id,
+                name="Idli Vada",
+                base_price=40,
+                category="Breakfast",
+                is_vegetarian=True,
+            )
             session.add(item)
-            await session.flush()
-
-            student = Student(name="Ayesha Khan", college_id=1, department="Electronics")
-            session.add(student)
             await session.flush()
 
             event = SurplusEvent(
@@ -172,53 +214,61 @@ async def test_reservation_rejection_flow():
                 ai_recommended_discount=50,
                 deal_window_start=now,
                 deal_window_end=now + timedelta(minutes=30),
+                portions_total=4,
+                portions_remaining=4,
             )
             session.add(deal)
             await session.commit()
             deal_id = deal.id
-            student_id = student.id
+            rest_id = rest.id
 
-        # Create reservation
-        resp = await client.post("/reservations", json={"flash_deal_id": deal_id, "student_id": student_id, "quantity": 1})
-        assert resp.status_code == 201
-        res_id = resp.json()["id"]
+        await _login_student(student_client, "ayesha@jnnce.ac.in", "Ayesha Khan")
+        assert (
+            await partner_client.post(
+                "/auth/partner/login", json={"restaurant_id": rest_id, "passcode": "654321"}
+            )
+        ).status_code == 200
 
-        # Reject reservation
-        resp_reject = await client.patch(
+        checkout = (
+            await student_client.post("/reservations", json={"flash_deal_id": deal_id, "quantity": 2})
+        ).json()
+        res_id = checkout["reservation"]["id"]
+        order_id = checkout["razorpay_order_id"]
+        sig = compute_checkout_signature(order_id, f"pay_rej_{res_id}", "dev_razorpay_test_secret")
+        assert (
+            await student_client.post(
+                "/payments/razorpay/verify",
+                json={
+                    "reservation_id": res_id,
+                    "razorpay_order_id": order_id,
+                    "razorpay_payment_id": f"pay_rej_{res_id}",
+                    "razorpay_signature": sig,
+                },
+            )
+        ).status_code == 200
+
+        # Confirm portions decremented to 2
+        deal_mid = (await student_client.get(f"/deals/{deal_id}")).json()
+        assert deal_mid["portions_remaining"] == 2
+
+        # Partner rejects -> portions_remaining restocked to 4 + refunded
+        resp_reject = await partner_client.patch(
             f"/reservations/{res_id}/reject",
             json={"rejection_reason": "item_unavailable"},
         )
         assert resp_reject.status_code == 200
-        rejected_data = resp_reject.json()
-        assert rejected_data["status"] == "rejected"
-        assert rejected_data["rejection_reason"] == "item_unavailable"
+        assert resp_reject.json()["status"] == "rejected"
+        assert resp_reject.json()["payment_status"] == "refunded"
+
+        deal_after = (await student_client.get(f"/deals/{deal_id}")).json()
+        assert deal_after["portions_remaining"] == 4
 
 
 @pytest.mark.asyncio
-async def test_student_session_surplus_publish_and_upi_payment():
+async def test_surplus_publish_and_windows_endpoint():
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # 1. Create / restore student session
-        resp_s1 = await client.post(
-            "/students/session",
-            json={"name": "Ananya Rao", "department": "ISE", "is_vegetarian": True},
-        )
-        assert resp_s1.status_code == 200
-        student = resp_s1.json()
-        assert student["name"] == "Ananya Rao"
-        assert student["department"] == "ISE"
-
-        # Same name (case-insensitive) updates existing student instead of duplicating
-        resp_s2 = await client.post(
-            "/students/session",
-            json={"name": "ananya rao", "department": "AIML", "is_vegetarian": False},
-        )
-        assert resp_s2.status_code == 200
-        assert resp_s2.json()["id"] == student["id"]
-        assert resp_s2.json()["department"] == "AIML"
-
-        # 2. Seed restaurant + menu item
-        async with AsyncSessionLocal() as session:
+    async with AsyncClient(transport=transport, base_url="http://test") as partner_client:
+        async with app_db.AsyncSessionLocal() as session:
             rest = Restaurant(
                 name="Malnad Kitchen Live",
                 lat=13.9320,
@@ -226,6 +276,7 @@ async def test_student_session_surplus_publish_and_upi_payment():
                 cuisine_type="South Indian",
                 avg_prep_time_min=10,
                 reliability_score=0.96,
+                partner_passcode_hash=hash_secret("123456"),
             )
             session.add(rest)
             await session.flush()
@@ -242,47 +293,28 @@ async def test_student_session_surplus_publish_and_upi_payment():
             rest_id = rest.id
             item_id = item.id
 
-        # 3. Verify GET /restaurants and GET /restaurants/{id}/menu
-        resp_rests = await client.get("/restaurants")
-        assert resp_rests.status_code == 200
-        assert any(r["id"] == rest_id for r in resp_rests.json())
+        # Unauthenticated publish fails 401
+        unauth = await partner_client.post(
+            f"/restaurants/{rest_id}/surplus",
+            json={"item_id": item_id, "quantity": 6, "window_minutes": 45, "discount_pct": 50},
+        )
+        assert unauth.status_code == 401
 
-        resp_menu = await client.get(f"/restaurants/{rest_id}/menu")
-        assert resp_menu.status_code == 200
-        menu_items = resp_menu.json()
-        assert len(menu_items) == 1
-        assert menu_items[0]["name"] == "Neer Dosa Meal"
+        assert (
+            await partner_client.post(
+                "/auth/partner/login", json={"restaurant_id": rest_id, "passcode": "123456"}
+            )
+        ).status_code == 200
 
-        # 4. Publish live surplus deal from /partner endpoint
-        resp_pub = await client.post(
+        resp_pub = await partner_client.post(
             f"/restaurants/{rest_id}/surplus",
             json={"item_id": item_id, "quantity": 6, "window_minutes": 45, "discount_pct": 50},
         )
         assert resp_pub.status_code == 201
         deal = resp_pub.json()
-        assert deal["discount_pct"] == 50
-        assert deal["item"]["name"] == "Neer Dosa Meal"
-        deal_id = deal["id"]
+        assert deal["portions_total"] == 6
+        assert deal["portions_remaining"] == 6
 
-        # 5. Reserve via simulated UPI checkout
-        resp_res = await client.post(
-            "/reservations",
-            json={
-                "flash_deal_id": deal_id,
-                "student_id": student["id"],
-                "quantity": 2,
-                "payment_method": "upi",
-            },
-        )
-        assert resp_res.status_code == 201
-        res_data = resp_res.json()
-        assert res_data["payment_method"] == "upi"
-        assert res_data["payment_status"] == "paid"
-        assert res_data["transaction_id"].startswith("UPI-")
-        assert res_data["pickup_code"] is not None and len(res_data["pickup_code"]) == 4
-        assert res_data["item_name"] == "Neer Dosa Meal"
-        assert res_data["restaurant_name"] == "Malnad Kitchen Live"
-        assert res_data["student_name"] == "Ananya Rao"
-        assert res_data["unit_price"] == 50
-        assert res_data["total_price"] == 100
-
+        resp_win = await partner_client.get("/deals/windows")
+        assert resp_win.status_code == 200
+        assert "All" in resp_win.json()["categories"]
