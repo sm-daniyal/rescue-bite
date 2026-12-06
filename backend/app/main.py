@@ -1,15 +1,19 @@
+import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.database import AsyncSessionLocal, create_all_tables
+from app.database import AsyncSessionLocal, create_all_tables, get_db
 from app.models import FlashDeal, Restaurant, SurplusEvent
-from app.routers import deals, demo, reservations, restaurants, sse, students
+from app.routers import auth, deals, demo, payments, reservations, restaurants, sse, students, swiggy_mcp
+from app.services.expiry_worker import run_periodic_expiry_loop
+from app.utils.time import utc_now
 
 
 async def _ensure_live_dev_deals() -> None:
@@ -22,7 +26,7 @@ async def _ensure_live_dev_deals() -> None:
             await seed_all(session)
             return
 
-        now = datetime.now()
+        now = utc_now()
         active_deal = (
             await session.execute(
                 select(FlashDeal.id)
@@ -61,7 +65,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if settings.environment == "development":
         await create_all_tables()
         await _ensure_live_dev_deals()
-    yield
+    stop_event = asyncio.Event()
+    expiry_task = asyncio.create_task(run_periodic_expiry_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        expiry_task.cancel()
+        try:
+            await expiry_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -71,9 +85,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+allowed_origins = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -81,13 +97,23 @@ app.add_middleware(
 
 
 @app.get("/")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "env": settings.environment}
+async def health(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    try:
+        await db.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database connectivity check failed",
+        ) from exc
+    return {"status": "ok", "env": settings.environment, "db": "ok"}
 
 
+app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(deals.router, prefix="/deals", tags=["deals"])
 app.include_router(reservations.router, prefix="/reservations", tags=["reservations"])
+app.include_router(payments.router, prefix="/payments", tags=["payments"])
 app.include_router(restaurants.router, prefix="/restaurants", tags=["restaurants"])
 app.include_router(students.router, prefix="/students", tags=["students"])
 app.include_router(sse.router, prefix="/sse", tags=["sse"])
 app.include_router(demo.router, prefix="/demo", tags=["demo"])
+app.include_router(swiggy_mcp.router, prefix="/mcp", tags=["swiggy_mcp"])
