@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
 import logging
 from pathlib import Path
 from typing import Any
@@ -11,9 +11,10 @@ from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.database import get_db
-from app.models import FlashDeal, InventorySnapshot, SurplusEvent
+from app.models import FlashDeal, InventorySnapshot, Reservation, SurplusEvent
 from app.schemas import FlashDealOut, MenuItemOut, RestaurantOut
 from app.services.sse_dispatcher import dispatcher
+from app.utils.time import ensure_utc, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ async def trigger_scenario(
     discount_pct = gemini_cached.get("discount_pct", 40)
     reasoning = gemini_cached.get("reasoning", "Surplus clearance pricing applied.")
 
-    now = datetime.now()
+    now = utc_now()
     expires_at = now + timedelta(minutes=window_min)
 
     # 1. Update/Add inventory snapshot
@@ -116,30 +117,49 @@ async def trigger_scenario(
     db.add(snap)
     await db.flush()
 
-    # 2. Check if deal already exists for this item; update or create
+    # 2. Check if deal exists; preserve deals that already have active reservations
     res_event = await db.execute(
         select(SurplusEvent)
         .where(SurplusEvent.item_id == item_id)
         .order_by(SurplusEvent.triggered_at.desc())
     )
     existing_event = res_event.scalars().first()
+    existing_deal = None
+    has_active_holds = False
 
     if existing_event:
+        existing_deal = (
+            await db.execute(select(FlashDeal).where(FlashDeal.surplus_event_id == existing_event.id))
+        ).scalar_one_or_none()
+        if existing_deal:
+            active_hold = (
+                await db.execute(
+                    select(Reservation.id)
+                    .where(
+                        Reservation.flash_deal_id == existing_deal.id,
+                        Reservation.status.in_(["awaiting_payment", "pending", "confirmed"]),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            has_active_holds = active_hold is not None
+
+    if existing_event and not has_active_holds:
         existing_event.status = "active"
         existing_event.triggered_at = now
         existing_event.expires_at = expires_at
         existing_event.score = score
         event = existing_event
 
-        # Ensure FlashDeal is updated
-        res_deal = await db.execute(select(FlashDeal).where(FlashDeal.surplus_event_id == event.id))
-        deal = res_deal.scalar_one_or_none()
-        if deal:
-            deal.discount_pct = discount_pct
-            deal.ai_recommended_discount = discount_pct
-            deal.gemini_reasoning_snippet = reasoning
-            deal.deal_window_start = now
-            deal.deal_window_end = expires_at
+        if existing_deal:
+            existing_deal.discount_pct = discount_pct
+            existing_deal.ai_recommended_discount = discount_pct
+            existing_deal.gemini_reasoning_snippet = reasoning
+            existing_deal.deal_window_start = now
+            existing_deal.deal_window_end = expires_at
+            existing_deal.portions_total = qty
+            existing_deal.portions_remaining = qty
+            deal = existing_deal
         else:
             deal = FlashDeal(
                 surplus_event_id=event.id,
@@ -148,6 +168,8 @@ async def trigger_scenario(
                 gemini_reasoning_snippet=reasoning,
                 deal_window_start=now,
                 deal_window_end=expires_at,
+                portions_total=qty,
+                portions_remaining=qty,
             )
             db.add(deal)
     else:
@@ -169,6 +191,8 @@ async def trigger_scenario(
             gemini_reasoning_snippet=reasoning,
             deal_window_start=now,
             deal_window_end=expires_at,
+            portions_total=qty,
+            portions_remaining=qty,
         )
         db.add(deal)
 
@@ -193,8 +217,8 @@ async def trigger_scenario(
         discount_pct=deal_full.discount_pct,
         ai_recommended_discount=deal_full.ai_recommended_discount,
         gemini_reasoning_snippet=deal_full.gemini_reasoning_snippet,
-        deal_window_start=deal_full.deal_window_start,
-        deal_window_end=deal_full.deal_window_end,
+        deal_window_start=ensure_utc(deal_full.deal_window_start),
+        deal_window_end=ensure_utc(deal_full.deal_window_end),
         restaurant=RestaurantOut.model_validate(deal_full.surplus_event.restaurant) if deal_full.surplus_event.restaurant else None,
         item=MenuItemOut.model_validate(deal_full.surplus_event.item) if deal_full.surplus_event.item else None,
     )

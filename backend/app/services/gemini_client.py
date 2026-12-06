@@ -9,6 +9,7 @@ Design rules:
   are stored in the DB, so the judge demo works fully offline).
 """
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -146,3 +147,39 @@ def recommend_discount_for_event(
         restaurant_name, cuisine, item_name, base_price, quantity, window_minutes
     )
     return recommend_discount(prompt)
+
+
+async def recommend_discount_for_event_async(
+    restaurant_name: str,
+    cuisine: str,
+    item_name: str,
+    base_price: int,
+    quantity: int,
+    window_minutes: int,
+    cached_discount: int | None = None,
+    cached_reasoning: str | None = None,
+    timeout_seconds: float = 3.0,
+) -> dict[str, Any]:
+    """Run Gemini pricing off the asyncio event loop with a hard timeout fallback."""
+    if cached_discount is not None and cached_reasoning:
+        return {"discount_pct": cached_discount, "reasoning": cached_reasoning}
+
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                recommend_discount_for_event,
+                restaurant_name,
+                cuisine,
+                item_name,
+                base_price,
+                quantity,
+                window_minutes,
+                cached_discount,
+                cached_reasoning,
+            ),
+            timeout=timeout_seconds,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("Gemini request timed out after %.1fs — returning fallback", timeout_seconds)
+        return _FALLBACK.copy()
+
